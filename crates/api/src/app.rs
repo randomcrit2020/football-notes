@@ -21,6 +21,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::catalog::{self, Source};
+use crate::gallery::GalleryState;
 use crate::players::{keep_manual_fixes, summary};
 
 /// Commands that need more than the document: files, models, rendering.
@@ -156,11 +157,11 @@ impl ApiError {
     }
 }
 
-fn failed(e: impl std::fmt::Display) -> ApiError {
+pub(crate) fn failed(e: impl std::fmt::Display) -> ApiError {
     ApiError::new(ErrorKind::Failed, e.to_string())
 }
 
-fn invalid(e: impl std::fmt::Display) -> ApiError {
+pub(crate) fn invalid(e: impl std::fmt::Display) -> ApiError {
     ApiError::new(ErrorKind::Invalid, e.to_string())
 }
 
@@ -188,11 +189,14 @@ struct Frame {
 }
 
 pub struct App {
-    session: Session,
+    pub(crate) session: Session,
     /// The project file `save_project` writes.
-    project: Option<PathBuf>,
+    pub(crate) project: Option<PathBuf>,
     /// The document as last opened or saved (`None`: never saved).
-    saved: Option<Document>,
+    pub(crate) saved: Option<Document>,
+    /// The open gallery; when the project is one of its entries, the other opened entries are
+    /// kept here.
+    pub(crate) gallery: Option<GalleryState>,
     frame: Option<Frame>,
     models: Models,
     fonts: Option<Fonts>,
@@ -201,7 +205,7 @@ pub struct App {
 
 impl App {
     pub fn new(config: Config) -> App {
-        App { session: Session::default(), project: None, saved: Some(Document::default()), frame: None, models: Models::default(), fonts: None, config }
+        App { session: Session::default(), project: None, saved: Some(Document::default()), gallery: None, frame: None, models: Models::default(), fonts: None, config }
     }
 
     pub fn doc(&self) -> &Document {
@@ -249,7 +253,11 @@ impl App {
         let bad = |e: serde_json::Error| ApiError::new(ErrorKind::BadArguments, format!("{name}: {e}"));
         match tool.source {
             Source::App => self.run_app(serde_json::from_value(Value::Object(obj)).map_err(bad)?),
+            Source::Gallery => self.run_gallery(serde_json::from_value(Value::Object(obj)).map_err(bad)?),
             Source::Document => {
+                if name == "add_annotation" {
+                    self.apply_house_defaults(&mut obj);
+                }
                 let cmd: Command = serde_json::from_value(Value::Object(obj)).map_err(bad)?;
                 let mutates = cmd.mutates();
                 let resp = self.session.dispatch(cmd)?;
@@ -266,7 +274,7 @@ impl App {
     /// Runs `{"command": name, ...}` objects in order. All or nothing: if one fails, the project
     /// is put back as it was and the error says which one.
     pub fn call_batch(&mut self, items: Vec<Value>, preview: bool) -> Result<Vec<Value>, (usize, ApiError)> {
-        let backup = (self.session.clone(), self.project.clone(), self.saved.clone());
+        let backup = (self.session.clone(), self.project.clone(), self.saved.clone(), self.gallery.clone());
         let mut out = Vec::new();
         let mut last_image = None;
         for (i, item) in items.into_iter().enumerate() {
@@ -277,7 +285,7 @@ impl App {
                     last_image = o.image.or(last_image);
                 }
                 Err(e) => {
-                    (self.session, self.project, self.saved) = backup;
+                    (self.session, self.project, self.saved, self.gallery) = backup;
                     return Err((i, e));
                 }
             }
@@ -294,7 +302,7 @@ impl App {
     fn run_app(&mut self, cmd: AppCommand) -> Result<Output, ApiError> {
         match cmd {
             AppCommand::NewProject { image, path, calibrate, discard_changes } => {
-                self.check_unsaved(discard_changes)?;
+                self.leave_current(discard_changes)?;
                 let image_path = absolute(Path::new(&image));
                 let size = image::image_dimensions(&image_path).map_err(|e| ApiError::new(ErrorKind::NotFound, format!("{}: {e}", image_path.display())))?;
                 let project = match path {
@@ -304,7 +312,7 @@ impl App {
                         image_path.with_file_name(format!("{stem}.fnotes.json"))
                     }
                 };
-                let doc = Document { media: Some(Media { path: image_path.display().to_string(), kind: MediaKind::Image, frame_time: None }), ..Document::default() };
+                let doc = Document { media: Some(Media { path: image_path.display().to_string(), kind: MediaKind::Image, frame_time: None, source: None }), ..Document::default() };
                 self.session = Session::new(doc);
                 self.project = Some(project.clone());
                 self.saved = None;
@@ -325,8 +333,14 @@ impl App {
                 Ok(Output { value, image })
             }
             AppCommand::OpenProject { path, discard_changes } => {
-                self.check_unsaved(discard_changes)?;
-                self.open(&absolute(Path::new(&path)))?;
+                let path = absolute(Path::new(&path));
+                if self.project.as_deref() == Some(path.as_path()) {
+                    // Reopening the current project reloads it from disk.
+                    self.check_unsaved(discard_changes)?;
+                    self.open(&path)?;
+                } else {
+                    self.switch_to(&path, discard_changes)?;
+                }
                 let image = self.preview(None, false).ok();
                 Ok(Output { value: self.info(), image })
             }
@@ -382,14 +396,14 @@ impl App {
         }
     }
 
-    fn check_unsaved(&self, discard: bool) -> Result<(), ApiError> {
+    pub(crate) fn check_unsaved(&self, discard: bool) -> Result<(), ApiError> {
         if self.unsaved() && !discard {
             return Err(ApiError::new(ErrorKind::Conflict, "the open project has unsaved changes: save_project first, or pass discard_changes"));
         }
         Ok(())
     }
 
-    fn info(&self) -> Value {
+    pub(crate) fn info(&self) -> Value {
         let doc = &self.session.doc;
         json!({
             "project": self.project.as_ref().map(|p| p.display().to_string()),
@@ -438,7 +452,7 @@ impl App {
         Ok(models.rt.as_ref().expect("just made"))
     }
 
-    fn calibrate(&mut self, lines: bool) -> Result<Output, ApiError> {
+    pub(crate) fn calibrate(&mut self, lines: bool) -> Result<Output, ApiError> {
         let rgb = image::DynamicImage::ImageRgba8(self.frame()?.clone()).to_rgb8();
         if self.models.calib.is_none() {
             let dir = self.config.models.join("pnlcalib");
@@ -465,7 +479,7 @@ impl App {
         Ok(Output { value, image })
     }
 
-    fn detect_players(&mut self, sam: bool) -> Result<Output, ApiError> {
+    pub(crate) fn detect_players(&mut self, sam: bool) -> Result<Output, ApiError> {
         let rgb = image::DynamicImage::ImageRgba8(self.frame()?.clone()).to_rgb8();
         if self.models.players.is_none() {
             let dir = self.config.models.clone();
@@ -478,7 +492,9 @@ impl App {
         let opts = football_notes_vision::players::Options { sam: sam && net.has_sam(), ..Default::default() };
         let mut found = net.detect(&rgb, cam.as_ref(), &opts).map_err(failed)?;
         keep_manual_fixes(&self.session.doc.detections, &mut found);
-        let teams = football_notes_vision::teams::assign(&rgb, &mut found, &self.session.doc.teams, &Default::default());
+        // Kit colours: the frame's own, else the gallery's house teams.
+        let kits = if self.session.doc.teams.is_empty() { self.house_teams() } else { self.session.doc.teams.clone() };
+        let teams = football_notes_vision::teams::assign(&rgb, &mut found, &kits, &Default::default());
         self.session.dispatch(Command::SetDetections { detections: found, teams: Some(teams) })?;
         let mut value = summary(&self.session.doc);
         value["ms"] = json!(t.elapsed().as_millis() as u64);
@@ -489,7 +505,7 @@ impl App {
         Ok(Output { value, image })
     }
 
-    fn render_full(&mut self) -> Result<football_notes_render::Rendered, ApiError> {
+    pub(crate) fn render_full(&mut self) -> Result<football_notes_render::Rendered, ApiError> {
         self.render_doc(None)
     }
 
@@ -500,6 +516,12 @@ impl App {
         let fonts = self.fonts.get_or_insert_with(Fonts::system);
         let mask = occlusion_mask(doc, frame);
         Ok(render_document(doc, frame, mask.as_ref(), fonts))
+    }
+
+    /// `doc`'s drawings (screen space, no players) over `base`.
+    pub(crate) fn draw_overlay(&mut self, doc: &Document, base: &RgbaImage) -> RgbaImage {
+        let fonts = self.fonts.get_or_insert_with(Fonts::system);
+        render_document(doc, base, None, fonts).image
     }
 
     /// A small JPEG of the current picture; with `ids`, each detection's id is written above it.
@@ -574,7 +596,7 @@ fn with_id_tags(doc: &Document) -> Document {
     out
 }
 
-fn encode_preview(img: &RgbaImage, max_width: u32) -> Result<Image, ApiError> {
+pub(crate) fn encode_preview(img: &RgbaImage, max_width: u32) -> Result<Image, ApiError> {
     let small = if img.width() > max_width {
         let h = (img.height() as f64 * max_width as f64 / img.width() as f64).round().max(1.0) as u32;
         image::imageops::resize(img, max_width, h, image::imageops::FilterType::Triangle)
@@ -592,7 +614,7 @@ fn round2(v: f64) -> f64 {
 }
 
 /// Absolute, without Windows' verbatim prefix, so project files stay readable.
-fn absolute(p: &Path) -> PathBuf {
+pub(crate) fn absolute(p: &Path) -> PathBuf {
     let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
     let s = abs.display().to_string();
     match s.strip_prefix(r"\\?\") {

@@ -7,6 +7,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::app::AppCommand;
+use crate::gallery::GalleryCommand;
 use football_notes_core::command::Command;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -16,6 +17,8 @@ pub enum Source {
     Document,
     /// An app command: files, models, rendering.
     App,
+    /// A gallery command: sets of frames.
+    Gallery,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -30,7 +33,7 @@ pub struct Tool {
     pub source: Source,
 }
 
-const READ_ONLY: &[&str] = &["list_annotations", "get_annotation", "list_detections", "get_document", "project_info", "pixel_to_pitch", "pitch_to_pixel"];
+const READ_ONLY: &[&str] = &["list_annotations", "get_annotation", "list_detections", "get_document", "project_info", "pixel_to_pitch", "pitch_to_pixel", "gallery_info"];
 
 /// Every command, document commands first.
 pub fn tools() -> &'static [Tool] {
@@ -38,6 +41,7 @@ pub fn tools() -> &'static [Tool] {
     TOOLS.get_or_init(|| {
         let mut out = split(schemars::schema_for!(AppCommand).to_value(), Source::App);
         out.extend(split(schemars::schema_for!(Command).to_value(), Source::Document));
+        out.extend(split(schemars::schema_for!(GalleryCommand).to_value(), Source::Gallery));
         out
     })
 }
@@ -104,11 +108,13 @@ mod tests {
             "new_project", "open_project", "save_project", "project_info", "calibrate", "detect_players", "render", "pixel_to_pitch", "pitch_to_pixel",
             "add_annotation", "update_annotation", "replace_annotation", "delete_annotation", "reorder_annotation", "clear_annotations", "set_calibration",
             "set_media", "set_pitch_size", "set_theme", "set_detections", "set_teams", "assign_player", "delete_detection", "clear_detections",
-            "set_occlusion", "list_annotations", "get_annotation", "list_detections", "get_document", "undo", "redo",
+            "set_occlusion", "list_annotations", "get_annotation", "list_detections", "get_document", "undo", "redo", "update_annotations",
+            "new_gallery", "open_gallery", "save_gallery", "gallery_info", "update_gallery", "add_entry", "remove_entry", "move_entry", "set_caption",
+            "open_entry", "set_house_style", "apply_house_style", "copy_annotations", "process_entries", "export_gallery", "undo_gallery", "redo_gallery",
         ] {
             assert!(names.contains(&want), "{want} is missing");
         }
-        assert_eq!(names.len(), 31, "a new command needs adding to this list: {names:?}");
+        assert_eq!(names.len(), 49,"a new command needs adding to this list: {names:?}");
         for t in tools() {
             assert!(!t.description.is_empty(), "{} has no description", t.name);
             assert!(!t.input_schema.contains_key("command") && !t.input_schema["properties"].as_object().unwrap().contains_key("command"));

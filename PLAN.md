@@ -1,6 +1,6 @@
 # football-notes — design plan
 
-Status: 2026-12-13. M0–M4 are implemented (see the results under §11).
+Status: 2026-12-13. M0–M5 are implemented (see the results under §11).
 
 football-notes is a desktop app for marking up football broadcast frames. The drawings follow the pitch's perspective: arrows, player ellipses, zones, lines and labels lie on the grass, and players stand in front of them. Every function can also be called from an API (MCP and HTTP), so agents can produce the same markups.
 
@@ -232,15 +232,16 @@ A gallery groups the frames of one piece of work, for example all screenshots of
       "caption": "Rice jumps on the pass into Valverde.", "alt": "Arsenal players closing down …" },
     { "id": "g2", "project": "frames/02-trap.fnotes.json", "slug": "trap", "caption": "…", "alt": "…" }
   ],
-  "defaults": {                       // house style: what a new drawing in any entry starts with
+  "house": {                          // house style: what a new drawing in any entry starts with
     "theme": "classic",
-    "styles": { "ellipse": { "color": "#F2C230", "width": 0.16 },
+    "styles": { "all":     { "shadow": false },                     // every type, then the type's own
+                "ellipse": { "color": "#F2C230", "width": 0.16 },
                 "label":   { "color": "#F2C230", "font": { "family": "Times New Roman", "size": 27, "weight": 400 } },
                 "arrow":   { "width": 0.25 } },
-    "match": { "source": "theanalyst", "match_id": "5b7x…" },      // optional; entries may override
     "teams": [{ "id": "home", "kit": ["#EF0107"] }, { "id": "away", "kit": ["#FFFFFF"] }]
+    // M7: "match": { "source": "theanalyst", "match_id": "5b7x…" }, entries may override
   },
-  "export": { "format": "webp", "max_width": 1600, "quality": 90, "dir": "export/" }
+  "export": { "format": "webp", "max_width": 1600, "quality": 90, "dir": "export" }
 }
 ```
 
@@ -463,6 +464,22 @@ M1, M2 and M3 can be built in parallel once M0 is done.
 - **Tests:** 24 core, 10 vision, 6 render unit, 8 golden, 2 API unit, 2 HTTP integration, 1 MCP end-to-end. Clippy is clean.
 - **Not done:** provider coordinate systems (Opta, StatsBomb, …) need verified marking tables and come with match data in M7.
 - **M4 is done.**
+
+### M5 results (2026-12-13)
+
+- **Gallery file** (`core::gallery`): `Gallery` (title, ordered entries with id, project, slug, caption and alt text, house style, export settings) and `GallerySession` with its own undo history for gallery edits; a failed edit leaves the gallery untouched. Each entry is an ordinary project file.
+- **Folder layout:** `new_gallery {path}` makes `<folder>/<folder>.fnotes-gallery.json`; new entries get `frames/<slug>.fnotes.json`. Paths inside the folder are stored relative; images outside it stay referenced by absolute path and are never copied.
+- **Entries:** `add_entry` from an image, an existing project, or a video and a time. Video frames are grabbed at full resolution with the `ffmpeg` CLI into `frames/` (`media::grab_frame`), and the project records the source video and time. By default the new entry is calibrated and opened; `detect_players: true` also finds the players.
+- **Switching:** `open_entry` makes an entry the current project, so every single-frame command (drawings, `detect_players`, `render`, undo) acts on it. Entries keep their unsaved changes and undo history in memory while another one is open; `save_gallery` writes the gallery file and every changed entry. Closing a gallery with unsaved entries needs `discard_changes`.
+- **House style:** per drawing type, plus `all`. A new drawing in an entry starts from it, and the caller's own style fields win. `apply_house_style` restyles existing drawings (optionally only some entries or types) through the new `update_annotations` command, one undo step per entry. House teams give `detect_players` kit colours for entries without their own.
+- **Copying:** `copy_annotations` repeats drawings on other entries. Pitch drawings keep their pitch coordinates; screen drawings are scaled to the target frame's width.
+- **Batch:** `process_entries` calibrates and/or detects players in many entries, skipping finished ones unless `redo`, and reports each entry's result or error instead of stopping.
+- **Export:** `export_gallery` (and `football-notes export-gallery <gallery>`) writes `01-<slug>.png|jpg|webp`, … in gallery order with an optional maximum width, plus `article.md`, `article.html` (one `<figure>` per entry with alt text, caption, width and height) and `contact-sheet.png`. Files whose bytes haven't changed are not rewritten. Exporting only some entries writes their images but not the article or contact sheet, which cover the whole gallery.
+- **API:** 17 gallery commands plus `update_annotations`, 49 commands in all, through MCP, HTTP and the CLI. `gallery_info` lists each entry's number, caption, calibration, people, drawings and unsaved state. The agent instructions describe the gallery workflow.
+- **Done criterion:** a scripted MCP client built a five-screenshot gallery with the real models: four frames and one frame grabbed from a clip, each calibrated (4.4–7.9 px) with players detected; a ring, a broadcast label and a run on each, all styled by the house style; then a reorder, a new caption, a thinner house arrow applied to every entry, `save_gallery` and `export_gallery`. A second export through the CLI rewrote nothing.
+- **Tests:** 27 core, 1 media, 5 API unit, 2 gallery integration (an article gallery from synthetic projects; entries grabbed from a generated video, skipped when ffmpeg is missing), plus the earlier suites. Clippy is clean.
+- **Not done:** "Collect files" (copying outside images into the gallery folder), the gallery-level match link (M7), per-entry web bundles (M8), and the GUI gallery view and filmstrip (M6).
+- **M5 is done.**
 
 ---
 

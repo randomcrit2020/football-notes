@@ -177,3 +177,13 @@ Invoke-RestMethod -Method Post http://127.0.0.1:7878/api/add_annotation -Content
 ```
 
 Changes stay in memory until `save_project`.
+
+## Galleries
+
+A gallery is a folder holding all the screenshots of one article: `<folder>.fnotes-gallery.json`, one project per entry in `frames/`, and the exports. Build it through MCP or HTTP (`new_gallery`, `add_entry`, `open_entry`, drawing commands, `save_gallery`, `export_gallery`), then re-export from the command line whenever the drawings change:
+
+```powershell
+.\target\release\football-notes.exe export-gallery samples\out\gallery-demo --format jpeg --max-width 1600
+```
+
+The export folder (default `export/` inside the gallery) gets `01-<slug>.jpg`, … in gallery order, `article.md` and `article.html` with each picture's alt text and caption, and `contact-sheet.png` for a quick review. Unchanged files are left alone. `add_entry` with `video` and `time` needs `ffmpeg` on PATH.

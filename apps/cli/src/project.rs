@@ -18,7 +18,7 @@ pub fn new_project(image: &Path, size: (u32, u32), cal: &Calibration) -> Documen
     // Drop Windows' verbatim prefix so the path stays readable and portable in JSON.
     let path = path.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(path);
     Document {
-        media: Some(Media { path, kind: MediaKind::Image, frame_time: None }),
+        media: Some(Media { path, kind: MediaKind::Image, frame_time: None, source: None }),
         calibration: Some(document::Calibration { model: "pnlcalib".into(), image_size: [size.0, size.1], camera: cal.camera, rms_error: cal.rms_error }),
         ..Document::default()
     }

@@ -3,6 +3,8 @@
 
 pub mod app;
 pub mod catalog;
+mod export;
+pub mod gallery;
 pub mod http;
 pub mod mcp;
 pub mod players;
@@ -30,4 +32,6 @@ Examples:
 - run: {"type": "arrow", "start": [x1, y1], "end": [x2, y2], "line": "dashed"}; pass: "line": "solid"; lofted pass: "lift": 4; dribble: "line": "wavy"; curve: "controls": [[x, y]]
 - arrow width: "style": {"width": 0.15} narrow, 0.35 normal, 0.6 wide (metres); no head: "head": {"length": 0}; bigger head: "head": {"length": 4.5, "width": 4.5}
 - zone: {"type": "zone", "points": [[x, y], ...], "style": {"fill": "#FFE14D55"}}
-Change a drawing with update_annotation {id, patch} (a JSON merge patch, e.g. {"style": {"color": "#FF4040"}})."##;
+Change a drawing with update_annotation {id, patch} (a JSON merge patch, e.g. {"style": {"color": "#FF4040"}}).
+
+Galleries (several screenshots for one article): new_gallery {path, title} -> set_house_style {styles: {"ellipse": {...}, "label": {...}}} so every picture looks alike -> add_entry {image | project | video + time, caption, alt} for each picture (it finds the camera and opens the entry; detect_players: true also finds the players) -> draw on the open entry with the commands above -> open_entry {id} to move to another picture (unsaved work is kept in memory) -> save_gallery -> export_gallery (numbered images, article.md, article.html, contact-sheet.png). gallery_info lists the entries and what each still needs; process_entries calibrates or detects many entries at once; copy_annotations repeats drawings on other entries at the same pitch spot; apply_house_style restyles existing drawings."##;

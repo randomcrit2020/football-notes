@@ -24,13 +24,14 @@ football-notes-core = { path = "crates/core" }
 football-notes-vision = { path = "crates/vision" }
 football-notes-render = { path = "crates/render" }
 football-notes-api = { path = "crates/api" }
+football-notes-media = { path = "crates/media" }
 
 anyhow = "1"
 clap = { version = "4.6", features = ["derive"] }
 fontdb = "0.24"
 rustybuzz = "0.20"
 schemars = "1.2"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 nalgebra = { version = "0.35", features = ["serde-serialize"] }
 ort = { version = "=2.0.0-rc.15", features = ["cuda", "directml"] }
 serde = { version = "1", features = ["derive"] }

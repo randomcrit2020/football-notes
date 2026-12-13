@@ -27,6 +27,9 @@ pub struct Media {
     /// Seconds into a video.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame_time: Option<f64>,
+    /// The video an image was grabbed from (at `frame_time`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]

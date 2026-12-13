@@ -88,6 +88,21 @@ enum Command {
     },
     /// Print every command with its description and JSON argument schema.
     Schema,
+    /// Export a gallery: numbered images in gallery order, article.md/article.html and a
+    /// contact sheet, into the gallery's export folder.
+    ExportGallery {
+        /// The `.fnotes-gallery.json` file or its folder.
+        gallery: PathBuf,
+        /// Output folder (default: the gallery's export setting, usually `export/`).
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// png, jpeg or webp (default: the gallery's export setting).
+        #[arg(long)]
+        format: Option<String>,
+        /// Scale wider images down to this width.
+        #[arg(long)]
+        max_width: Option<u32>,
+    },
     /// Render a project's drawings over its frame to a PNG.
     Render {
         project: PathBuf,
@@ -178,6 +193,45 @@ fn main() -> Result<()> {
         Command::Serve { port, project, models, preview_width } => {
             let app = shared(models.config(&cuda_dirs, preview_width), project.as_deref())?;
             tokio::runtime::Runtime::new()?.block_on(football_notes_api::http::serve(app, port))
+        }
+        Command::ExportGallery { gallery, dir, format, max_width } => {
+            let mut app = App::new(football_notes_api::Config { models: PathBuf::from("models"), providers: &[], preview_width: 0 });
+            let fail = |e: football_notes_api::ApiError| anyhow::anyhow!(e.message);
+            app.call("open_gallery", serde_json::json!({"path": gallery}), false).map_err(fail)?;
+            let mut args = serde_json::json!({});
+            if let Some(d) = dir {
+                args["dir"] = serde_json::json!(d);
+            }
+            if let Some(f) = format {
+                args["format"] = serde_json::json!(f.to_ascii_lowercase());
+            }
+            if let Some(w) = max_width {
+                args["max_width"] = serde_json::json!(w);
+            }
+            let out = app.call("export_gallery", args, false).map_err(fail)?.value;
+            let mut errors = 0;
+            for f in out["files"].as_array().into_iter().flatten() {
+                match (f["file"].as_str(), f["error"].as_str()) {
+                    (Some(file), _) => println!("{} {file}", if f["written"] == true { "wrote    " } else { "unchanged" }),
+                    (_, Some(e)) => {
+                        errors += 1;
+                        eprintln!("{}: {e}", f["id"].as_str().unwrap_or("?"));
+                    }
+                    _ => {}
+                }
+                for s in f["skipped"].as_array().into_iter().flatten() {
+                    eprintln!("  skipped drawing {}: {}", s["id"].as_str().unwrap_or("?"), s["reason"].as_str().unwrap_or(""));
+                }
+            }
+            for key in ["article", "contact_sheet"] {
+                if let Some(v) = out.get(key) {
+                    println!("{key}: {}", v.get("html").or(v.get("file")).and_then(|x| x.as_str()).unwrap_or_default());
+                }
+            }
+            if errors > 0 {
+                anyhow::bail!("{errors} entries failed");
+            }
+            Ok(())
         }
         Command::Schema => {
             let out = serde_json::json!({"about": football_notes_api::INSTRUCTIONS, "commands": football_notes_api::catalog::tools()});

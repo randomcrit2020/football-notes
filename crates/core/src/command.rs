@@ -14,6 +14,8 @@ pub enum Command {
     AddAnnotation { annotation: Annotation },
     /// Applies a JSON merge patch (RFC 7386) to a drawing, e.g. `{"style": {"color": "#FF0000"}}`.
     UpdateAnnotation { id: String, patch: Value },
+    /// Applies several merge patches at once, as one undo step.
+    UpdateAnnotations { updates: Vec<AnnotationUpdate> },
     /// Replaces a drawing entirely (same id).
     ReplaceAnnotation { annotation: Annotation },
     /// Deletes one drawing.
@@ -74,6 +76,13 @@ pub enum Command {
 
 fn yes() -> bool {
     true
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AnnotationUpdate {
+    pub id: String,
+    /// JSON merge patch (RFC 7386) for the drawing.
+    pub patch: Value,
 }
 
 impl Command {
@@ -201,6 +210,19 @@ impl Session {
         (1..).map(|n| format!("{prefix}{n}")).find(|id| self.doc.annotation(id).is_none()).expect("ids are unbounded")
     }
 
+    fn patch(&mut self, id: &str, patch: &Value) -> Result<Annotation, CommandError> {
+        let i = self.index_of(id)?;
+        let mut value = serde_json::to_value(&self.doc.annotations[i]).map_err(|e| CommandError::Invalid(e.to_string()))?;
+        merge_patch(&mut value, patch);
+        let updated: Annotation = serde_json::from_value(value).map_err(|e| CommandError::Invalid(format!("{id}: {e}")))?;
+        if updated.id != id {
+            return Err(CommandError::Invalid("the id cannot be changed".into()));
+        }
+        validate(&updated)?;
+        self.doc.annotations[i] = updated.clone();
+        Ok(updated)
+    }
+
     fn set_teams(&mut self, teams: Vec<Team>) -> Result<(), CommandError> {
         let ids: std::collections::HashSet<&str> = teams.iter().map(|t| t.id.as_str()).collect();
         if ids.len() != teams.len() || ids.contains("") {
@@ -230,16 +252,14 @@ impl Session {
                 Ok(Response::Id { id })
             }
             Command::UpdateAnnotation { id, patch } => {
-                let i = self.index_of(&id)?;
-                let mut value = serde_json::to_value(&self.doc.annotations[i]).map_err(|e| CommandError::Invalid(e.to_string()))?;
-                merge_patch(&mut value, &patch);
-                let updated: Annotation = serde_json::from_value(value).map_err(|e| CommandError::Invalid(e.to_string()))?;
-                if updated.id != id {
-                    return Err(CommandError::Invalid("the id cannot be changed".into()));
-                }
-                validate(&updated)?;
-                self.doc.annotations[i] = updated.clone();
+                let updated = self.patch(&id, &patch)?;
                 Ok(Response::Annotation { annotation: Box::new(updated) })
+            }
+            Command::UpdateAnnotations { updates } => {
+                for u in &updates {
+                    self.patch(&u.id, &u.patch)?;
+                }
+                Ok(Response::Ok)
             }
             Command::ReplaceAnnotation { annotation } => {
                 let i = self.index_of(&annotation.id)?;

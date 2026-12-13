@@ -48,7 +48,7 @@ async fn commands_over_http() {
     let (s, b, _) = send(&app, "GET", "/api", None, "127.0.0.1:7878", None).await;
     assert_eq!(s, StatusCode::OK);
     let list: Value = serde_json::from_slice(&b).unwrap();
-    assert_eq!(list["commands"].as_array().unwrap().len(), 31);
+    assert_eq!(list["commands"].as_array().unwrap().len(), football_notes_api::catalog::tools().len());
 
     let (s, v) = post(&app, "/api/open_project", json!({"path": project})).await;
     assert_eq!(s, StatusCode::OK, "{v}");
