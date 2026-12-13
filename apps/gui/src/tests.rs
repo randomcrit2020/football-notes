@@ -1028,6 +1028,36 @@ fn taking_moments_into_a_gallery() {
         assert_eq!((t * fps - 1e-6).ceil(), n, "stored time {t}");
     }
     shot(&mut rt, "take");
+    // Clicking a picture in the strip opens it for drawing; the video steps aside, still open.
+    assert!(rt.find("strip-hint").is_some(), "the strip says how to draw");
+    let first = entries[0]["id"].as_str().unwrap().to_string();
+    let at_time = rt.state.video.as_ref().unwrap().index;
+    rt.click(&format!("film-{first}"));
+    settle(&mut rt);
+    assert!(rt.state.video.as_ref().is_some_and(|v| v.parked), "the video waits");
+    assert_eq!(rt.state.entry.as_deref(), Some(first.as_str()));
+    assert!(rt.find("video-frame").is_none() && rt.find("overlay").is_some() && rt.find("tool-ring").is_some(), "the picture and the tools");
+    assert!(rt.find("back-to-video").is_some());
+    shot(&mut rt, "take-draw");
+    // Drawing works here; keys are the editor's again (R is the ring tool, not a video key).
+    key(&mut rt, Key::Text("r".into()), false);
+    assert_eq!(rt.state.tool, crate::edit::Tool::Ring);
+    click_at(&mut rt, [300.0, 200.0]);
+    settle(&mut rt);
+    assert_eq!(rt.state.doc.annotations.len(), 1, "a ring on the picture: {:?}", rt.state.error);
+    // Back to video: where it was left, ready for the next moment.
+    rt.click("back-to-video");
+    settle(&mut rt);
+    let v = rt.state.video.as_ref().unwrap();
+    assert!(!v.parked && v.index == at_time && rt.find("video-frame").is_some());
+    // The gallery's "Draw on this picture" does the same.
+    key(&mut rt, Key::Command('g'), false);
+    settle(&mut rt);
+    rt.click(&format!("entry-{first}"));
+    settle(&mut rt);
+    rt.click("open-entry");
+    settle(&mut rt);
+    assert!(rt.state.video.as_ref().is_some_and(|v| v.parked) && rt.find("overlay").is_some());
 }
 
 #[test]

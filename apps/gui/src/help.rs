@@ -76,6 +76,8 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("Export", "Ctrl+E"),
             ("Editor / gallery", "Ctrl+G"),
             ("Previous / next picture", "Page Up / Page Down"),
+            ("Draw on a picture taken from a video", "Click it in the strip"),
+            ("Back to the video", "◀ in the strip"),
         ],
     ),
 ];

@@ -189,7 +189,7 @@ fn view(g: &Gui, _cx: &mut Cx<Gui>) -> El {
         _ => match video::view(g, &k) {
             // A video open: the frame picker takes the middle, the drawing tools step aside.
             Some(picker) => {
-                let theatre = g.video.as_ref().is_some_and(|v| v.theatre);
+                let theatre = g.video.as_ref().is_some_and(|v| v.theatre && !v.parked);
                 let centre = col().key("centre").grow(1.0).min_w(0.0).min_h(0.0).child(picker).children(if theatre { None } else { gallery_view::filmstrip(g) });
                 row().key("editor").grow(1.0).min_h(0.0).child(centre).children((!theatre).then(|| panels::inspector(g, &k)))
             }

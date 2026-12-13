@@ -235,6 +235,9 @@ pub struct Video {
     pub taken: Vec<f64>,
     /// Hide the side panels so the frame gets the whole window.
     pub theatre: bool,
+    /// Set aside while drawing on a gallery picture: still open (and quick to come back to), but
+    /// the editor shows the picture.
+    pub parked: bool,
 }
 
 impl Video {
@@ -257,6 +260,7 @@ impl Video {
             goto: TextEdit::new(""),
             taken: Vec::new(),
             theatre: false,
+            parked: false,
         }
     }
 }
@@ -649,6 +653,32 @@ impl Gui {
         self.gallery.as_ref().and_then(|g| g.get("entries")).and_then(Value::as_array).cloned().unwrap_or_default()
     }
 
+    /// The video picker is what the editor shows (a video is open and not set aside).
+    pub fn video_shown(&self) -> bool {
+        self.mode == Mode::Editor && self.video.as_ref().is_some_and(|v| !v.parked)
+    }
+
+    /// Opens a gallery picture for drawing: the editor shows it, and an open video steps aside
+    /// ("Back to video" brings it back where it was).
+    pub fn draw_entry(&mut self, id: &str) {
+        self.mode = Mode::Editor;
+        if let Some(v) = &mut self.video {
+            v.parked = true;
+        }
+        if self.entry.as_deref() != Some(id) {
+            self.exec("open_entry", json!({"id": id}), None);
+        }
+    }
+
+    /// Shows the open video again, at the moment it was left.
+    pub fn back_to_video(&mut self) {
+        self.mode = Mode::Editor;
+        self.cancel();
+        if let Some(v) = &mut self.video {
+            v.parked = false;
+        }
+    }
+
     /// Opens the entry `step` places after the open one (filmstrip, Page Up/Down).
     pub fn step_entry(&mut self, step: i64) {
         let entries = self.entries();
@@ -663,7 +693,8 @@ impl Gui {
         if Some(next) != at
             && let Some(id) = entries[next]["id"].as_str()
         {
-            self.exec("open_entry", json!({"id": id}), None);
+            let id = id.to_string();
+            self.draw_entry(&id);
         }
     }
 

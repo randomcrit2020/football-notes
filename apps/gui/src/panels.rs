@@ -120,7 +120,7 @@ pub fn status_bar(g: &Gui) -> El {
 /// The right-hand panel: every drawing in a list on top, then the selected drawing or player,
 /// else the frame.
 pub fn inspector(g: &Gui, k: &Kit) -> El {
-    let body: Vec<El> = if g.video.is_some() && g.mode == crate::state::Mode::Editor {
+    let body: Vec<El> = if g.video_shown() {
         vec![crate::video::note(g, k)]
     } else if g.tool == Tool::Camera && g.has_picture() {
         crate::camera_view::inspector(g, k)
@@ -131,7 +131,7 @@ pub fn inspector(g: &Gui, k: &Kit) -> El {
     } else {
         frame_inspector(g, k)
     };
-    let list = (g.video.is_none() && g.has_picture()).then(|| drawings_list(g, k));
+    let list = (!g.video_shown() && g.has_picture()).then(|| drawings_list(g, k));
     col()
         .key("inspector")
         .w(300.0)

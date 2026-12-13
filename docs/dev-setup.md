@@ -278,8 +278,10 @@ watch; its changes show up straight away. `--models` and `--device` work as in t
 - **Video:** the frame fills the window, with a timeline for the whole video and a fine one for
   the minute around the current moment. ← → one frame, Shift ±1 s, Ctrl ±10 s, ↑ ↓ ±1 min,
   Home/End, a "Go to" box (`47:12.5`, `1:02:03`), Enter takes the frame, F hides the panels.
-  With a gallery open each frame becomes a picture and the video stays open for the next one;
-  otherwise the frame is saved next to the video and opened for drawing.
+  With a gallery open each frame becomes a picture and the video stays open for the next one:
+  click a picture in the strip below (or "Draw on this picture" in the gallery) to draw on it,
+  and "Back to video" at the start of the strip returns to the video where you left it.
+  Without a gallery the frame is saved next to the video and opened for drawing.
 
 How video stays quick: one `ffmpeg` process stays open per video and streams raw frames
 (`media::FrameReader`), so a step forward costs about 3.5 ms instead of the ~200 ms it takes to

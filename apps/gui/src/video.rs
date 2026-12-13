@@ -131,7 +131,7 @@ pub fn take_frame(g: &mut Gui) {
             "add_entry",
             json!({"video": path, "time": time, "open": false}),
             Some(Box::new(move |g: &mut Gui, r: &Value| {
-                g.status = format!("Picture {} added from {}", r["position"].as_u64().map(|i| (i + 1).to_string()).unwrap_or_else(|| "?".into()), clock(time, long));
+                g.status = format!("Picture {} added from {}: click it in the strip below to draw on it", r["position"].as_u64().map(|i| (i + 1).to_string()).unwrap_or_else(|| "?".into()), clock(time, long));
                 g.request_thumbnails();
             })),
         );
@@ -151,7 +151,7 @@ pub fn take_frame(g: &mut Gui) {
 
 /// Keys while a video is open. Text fields keep their own keys; these only see the rest.
 pub fn on_key(g: &mut Gui, ev: &KeyEvent) -> bool {
-    if g.video.is_none() || g.mode != Mode::Editor {
+    if !g.video_shown() {
         return false;
     }
     let m = ev.mods;
@@ -210,7 +210,7 @@ fn timeline(key: &str, v: &Video, start: f64, end: f64, k: &Kit, on_change: impl
 
 /// The video view: replaces the picture and its tools while a video is open.
 pub fn view(g: &Gui, k: &Kit) -> Option<El> {
-    let v = g.video.as_ref()?;
+    let v = g.video.as_ref().filter(|v| !v.parked)?;
     let long = v.duration >= 3600.0;
     let frame = if v.has_frame {
         el().key("video-frame").grow(1.0).min_h(0.0).w_full().fill(stage()).pixels_fit(&v.frame, SurfaceFit::Fit)
@@ -315,7 +315,7 @@ pub fn note(g: &Gui, k: &Kit) -> El {
     let mut body = vec![small(format!("{}  ·  {:.3} fps", clock(v.duration, long), v.fps))];
     body.push(
         small(if g.gallery.is_some() {
-            "Each moment you add becomes a numbered picture in the gallery; the video stays open for the next one."
+            "Each moment you add becomes a numbered picture in the gallery; the video stays open for the next one. Click a picture in the strip below to draw on it; “Back to video” returns here."
         } else {
             "The frame is saved next to the video as a PNG and opened for drawing. Start a gallery first to collect several moments."
         })

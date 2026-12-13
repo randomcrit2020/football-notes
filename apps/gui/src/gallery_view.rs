@@ -32,10 +32,7 @@ fn badges(e: &Value) -> Vec<(&'static str, Color)> {
 }
 
 fn open_entry(g: &mut Gui, id: &str) {
-    g.mode = Mode::Editor;
-    if g.entry.as_deref() != Some(id) {
-        g.exec("open_entry", json!({"id": id}), None);
-    }
+    g.draw_entry(id);
 }
 
 fn select_entry(g: &mut Gui, e: &Value) {
@@ -176,7 +173,7 @@ fn entry_panel(g: &Gui, k: &Kit) -> El {
                     "s-entry-actions",
                     "Actions",
                     [
-                        Button::new("Open in editor").on_press(move |g: &mut Gui| open_entry(g, &id_open)).build(k).key("open-entry"),
+                        Button::new("Draw on this picture").on_press(move |g: &mut Gui| open_entry(g, &id_open)).help("Opens it in the editor (or double-click the picture)").build(k).key("open-entry"),
                         Button::new("Remove from gallery")
                             .on_press(move |g: &mut Gui| {
                                 g.selected_entry = None;
@@ -231,6 +228,27 @@ pub fn filmstrip(g: &Gui) -> Option<El> {
         return None;
     }
     let mut strip = row().key("strip").gap(8.0).px(10.0).py(8.0);
+    if g.video_shown() {
+        strip = strip.child(col().key("strip-hint").w(110.0).gap(4.0).py(6.0).child(label("Pictures")).child(small("Click one to draw on it").wrap()));
+    } else if g.video.is_some() {
+        strip = strip.child(
+            col()
+                .key("back-to-video")
+                .role("button")
+                .label("Back to video")
+                .size(110.0, 72.0 + 21.0)
+                .radius(5.0)
+                .fill(card())
+                .hover_fill(card_hover())
+                .border(1.0, border())
+                .center()
+                .gap(4.0)
+                .on_press(|g: &mut Gui| g.back_to_video())
+                .help("The video, where you left it, to add more moments")
+                .child(text("◀").font(rune::TextStyle::new(16.0, 600.0)).color(accent()))
+                .child(label("Back to video")),
+        );
+    }
     for e in &entries {
         let id = e["id"].as_str().unwrap_or_default().to_string();
         let open = g.entry.as_deref() == Some(id.as_str());
@@ -247,7 +265,7 @@ pub fn filmstrip(g: &Gui) -> Option<El> {
                 .gap(3.0)
                 .padding(3.0)
                 .radius(5.0)
-                .border(2.0, if open { accent() } else { Color::TRANSPARENT })
+                .border(2.0, if open && !g.video_shown() { accent() } else { Color::TRANSPARENT })
                 .on_press(move |g: &mut Gui| open_entry(g, &id2))
                 .help(e["caption"].as_str().unwrap_or_default().to_string())
                 .child(thumb)
