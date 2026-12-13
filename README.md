@@ -40,29 +40,44 @@ drawings; all rights stay with their owners.</sub>
 
 ## Install
 
-football-notes is built from source. It is developed and tested on Windows 10/11; the code is
-cross-platform Rust, but other systems are untested.
+This is the first release (0.1.0). It is built from source on Windows 10 or 11 (64-bit); the
+code is cross-platform Rust, but other systems are untested. The steps below give you
+everything shown above; most of the time goes on downloads and the first compile.
 
-### Requirements
+### What you end up with
 
-| | |
-|---|---|
-| System | Windows 10 or 11, 64-bit |
-| Disk | about 8 GB: Rust build files 5 GB, the one-off model export 2 GB, the models 0.7 GB (CUDA adds 1.5 GB) |
-| GPU | optional: any DirectX 12 GPU (DirectML), or NVIDIA with CUDA 13; otherwise the CPU |
-| Network | for the first build (Rust crates, ONNX Runtime) and the model downloads |
+These are the files the app needs to run, about 0.9 GB:
 
-### 1. Install the dependencies
-
-| Dependency | Version | Used for |
+| File | Size | What it is |
 |---|---|---|
-| [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/), "Desktop development with C++" | 2022 or later | the MSVC linker and Windows SDK Rust builds with |
-| [Rust](https://rustup.rs) via rustup | 1.85 or later (edition 2024), MSVC toolchain | building the app |
-| [Git](https://git-scm.com) | any | getting the code and the model sources |
-| [ffmpeg](https://ffmpeg.org/download.html) | 6 or later, on `PATH` | opening videos and taking frames |
-| [uv](https://docs.astral.sh/uv/) | 0.5 or later | the Python model-export scripts; uv fetches Python 3.12 and PyTorch (CPU) by itself |
+| `football-notes-gui.exe` | 79 MB | the editor (ONNX Runtime, the AI inference library, is built into it) |
+| `DirectML.dll` | 18 MB | runs the models on any DirectX 12 GPU; placed next to the program by the build |
+| `models\` (5 files) | 731 MB | the AI models: pitch calibration 504 MB, player detection 107 MB, player masks 120 MB |
+| `football-notes.exe` | 36 MB | optional: command line, MCP and HTTP API |
 
-With winget, in a PowerShell window:
+Optional extras:
+
+| What | Size | Needed for |
+|---|---|---|
+| [ffmpeg](https://ffmpeg.org/download.html) on `PATH` | 0.2–0.7 GB depending on the build | opening videos and taking frames from them |
+| CUDA: `onnxruntime_providers_cuda.dll` + NVIDIA's CUDA 13 and cuDNN 9 libraries | 0.1 GB + 1.5 GB | faster inference on NVIDIA cards (DirectML already works on them) |
+
+### What you need to build it
+
+These are only needed to build the app and make the models. Once the files above are in their
+own folder (step 6), all of them can be deleted or uninstalled.
+
+| Tool | Version | Disk | Used for |
+|---|---|---|---|
+| [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/), "Desktop development with C++" | 2022 or later | about 3 GB | the linker and Windows SDK that Rust uses on Windows |
+| [Rust](https://rustup.rs) (rustup, MSVC toolchain) | 1.85 or later | about 2.5 GB with the downloaded crates | compiling the app |
+| [Git](https://git-scm.com) | any | 0.3 GB | getting the code and the model sources |
+| [uv](https://docs.astral.sh/uv/) | 0.5 or later | about 2 GB while exporting (Python 3.12, PyTorch CPU, checkpoints) | converting the models to ONNX, once |
+| build output (`target\release`) | | 2.6 GB | made by `cargo build --release` |
+
+### 1. Install the tools
+
+With winget, in PowerShell (one line each):
 
 ```powershell
 winget install --id Microsoft.VisualStudio.2022.BuildTools -e --override "--quiet --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
@@ -77,20 +92,21 @@ winget install --id Git.Git -e
 ```
 
 ```powershell
-winget install --id Gyan.FFmpeg -e
-```
-
-```powershell
 winget install --id astral-sh.uv -e
 ```
 
-Close and reopen PowerShell so the new `PATH` is picked up, then check each one answers:
-
 ```powershell
-rustup default stable-msvc; rustc --version; git --version; ffmpeg -version; uv --version
+winget install --id Gyan.FFmpeg -e
 ```
 
-### 2. Get the code and build
+The last one (ffmpeg) is only for video. Close and reopen PowerShell so the new `PATH` is
+picked up, then check each one answers:
+
+```powershell
+rustup default stable-msvc; rustc --version; git --version; uv --version; ffmpeg -version
+```
+
+### 2. Get the code and build the release
 
 ```powershell
 git clone https://github.com/randomcrit2020/football-notes.git
@@ -98,20 +114,19 @@ cd football-notes
 cargo build --release
 ```
 
-The first build downloads the Rust crates and ONNX Runtime and compiles the GUI toolkit (Rune):
-5 to 10 minutes. You get `target\release\football-notes-gui.exe` (the editor) and
-`target\release\football-notes.exe` (command line, MCP and HTTP). If the link step fails with
+The first build downloads the Rust crates and ONNX Runtime and compiles the GUI toolkit:
+3 to 10 minutes depending on the machine. It writes `football-notes-gui.exe`,
+`football-notes.exe` and `DirectML.dll` to `target\release\`. If it stops with
 `link.exe not found`, the C++ build tools from step 1 are missing.
 
-### 3. Get the models
+### 3. Make the models
 
 The model weights are not in the repository: they come from their authors under their own
-licences (see [Licence and credits](#licence-and-credits)). These commands download them (about
-750 MB of weights, plus about 1 GB of Python packages the first time) and write the ONNX files
-into `models\`. Run them from the repository folder:
+licences (see [Licence and credits](#licence-and-credits)). These commands download them
+(about 750 MB) and convert them into `models\`. Run them from the repository folder:
 
 ```powershell
-# Pitch calibration (PnLCalib): models\pnlcalib\pnlcalib_kp.onnx and pnlcalib_lines.onnx
+# Pitch calibration (PnLCalib): models\pnlcalib\
 git clone https://github.com/mguti97/PnLCalib tools/export/.cache/PnLCalib
 uv run --project tools/export tools/export/export_pnlcalib.py
 
@@ -124,44 +139,54 @@ uv run --project tools/export tools/export/export_yolo.py
 uv run --project tools/export tools/export/export_sam2.py
 ```
 
-Check that the five files are there:
+Check that the five files are there (sizes in MB):
 
 ```powershell
-Get-ChildItem models -Recurse -Filter *.onnx | Select-Object FullName, Length
+Get-ChildItem models -Recurse -Filter *.onnx | Select-Object Name, @{n='MB'; e={[int]($_.Length / 1MB)}}
 ```
 
-`models.toml` has the size and sha256 of each source checkpoint, to check a download. The
-`tools/export/.cache` and `tools/export/.venv` folders (2 GB together) can be deleted afterwards.
+You should see `pnlcalib_kp.onnx` and `pnlcalib_lines.onnx` (252 each), `yolo26l-seg.onnx`
+(107), `sam2_encoder.onnx` (104) and `sam2_decoder.onnx` (16). `models.toml` has the size and
+sha256 of each downloaded checkpoint.
 
-The editor looks for `models\` in the current folder, then in the folders above the program,
-so running it from the repository works; `--models DIR` points it elsewhere. Without the
-models you can still open pictures and draw flat on the screen.
-
-### 4. GPU (optional)
-
-- **DirectML** (any DirectX 12 GPU: NVIDIA, AMD, Intel) works with no extra installs.
-- **CUDA** (NVIDIA, faster) needs the CUDA 13 runtime and cuDNN 9. NVIDIA's wheels install
-  into a git-ignored folder, without admin rights:
-
-```powershell
-uv pip install --target .cuda nvidia-cuda-runtime nvidia-cublas nvidia-cufft nvidia-cudnn-cu13
-```
-
-```powershell
-$env:PATH = "$((Resolve-Path .cuda\nvidia\cu13\bin\x86_64).Path);$((Resolve-Path .cuda\nvidia\cudnn\bin).Path);$env:PATH"
-```
-
-The second line puts the DLLs on `PATH` for that PowerShell window. The app picks the fastest
-provider it can load (CUDA, then DirectML, then CPU); `--device cuda|directml|cpu` forces one.
-
-### 5. Run
+### 4. Run
 
 ```powershell
 .\target\release\football-notes-gui.exe
 ```
 
-Or open something straight away: `football-notes-gui.exe frame.png`, a `.fnotes.json` project,
-a gallery folder or a video.
+Or open something straight away: `football-notes-gui.exe frame.png`, a `.fnotes.json`
+project, a gallery folder or a video. Without the models the editor still opens pictures and
+draws flat on the screen.
+
+### 5. CUDA (optional)
+
+DirectML works on any DirectX 12 GPU (NVIDIA, AMD, Intel) with nothing more to install. On
+NVIDIA cards CUDA is faster. Install NVIDIA's libraries into a `.cuda` folder in the
+repository, without admin rights:
+
+```powershell
+uv pip install --target .cuda nvidia-cuda-runtime nvidia-cublas nvidia-cufft nvidia-cudnn-cu13
+```
+
+The app finds a `.cuda` folder next to it or in any folder above it. It uses CUDA if it can
+load it, then DirectML, then the CPU; `--device cuda|directml|cpu` picks one.
+
+### 6. Put the app in its own folder (optional)
+
+To keep only what runs, copy the app and the models into one folder; the app finds `models\`
+next to itself:
+
+```powershell
+$app = "$HOME\football-notes"
+New-Item -ItemType Directory -Force $app
+Copy-Item target\release\football-notes-gui.exe, target\release\football-notes.exe, target\release\DirectML.dll $app
+Copy-Item -Recurse models $app
+```
+
+For CUDA, also copy `target\release\onnxruntime_providers_cuda.dll`,
+`target\release\onnxruntime_providers_shared.dll` and the `.cuda` folder. After that, the
+repository folder, the build output and the build tools can all be removed.
 
 ### Updating
 
@@ -170,7 +195,7 @@ git pull
 cargo build --release
 ```
 
-The models only need exporting again when `models.toml` changes.
+The models only need making again when `models.toml` changes.
 ## Your first picture
 
 1. **Open…** a frame (PNG or JPEG), a video, or drop one on the window.
@@ -196,18 +221,7 @@ the same API on the open picture with `--api PORT`. More in
 [docs/dev-setup.md](docs/dev-setup.md): galleries, web export, match data, fonts, video, and
 how each part works.
 
-## Development
-
-```powershell
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
-```
-
-`cargo test -p football-notes-gui` drives the real window headless and writes screenshots to
-`target/tmp/`. The README pictures come from
-`cargo test -p football-notes-gui --release -- --ignored readme_screenshots`.
-
-Broadcast footage is copyrighted: keep it in `samples/`, which git ignores.
+Broadcast footage is copyrighted: keep any you work with in `samples/`, which git ignores.
 
 ## Licence and credits
 

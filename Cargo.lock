@@ -1198,7 +1198,7 @@ dependencies = [
 
 [[package]]
 name = "football-notes-api"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1223,7 +1223,7 @@ dependencies = [
 
 [[package]]
 name = "football-notes-cli"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1240,7 +1240,7 @@ dependencies = [
 
 [[package]]
 name = "football-notes-core"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "nalgebra",
  "schemars",
@@ -1251,7 +1251,7 @@ dependencies = [
 
 [[package]]
 name = "football-notes-data"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "football-notes-core",
  "schemars",
@@ -1262,7 +1262,7 @@ dependencies = [
 
 [[package]]
 name = "football-notes-gui"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "football-notes-api",
@@ -1281,14 +1281,14 @@ dependencies = [
 
 [[package]]
 name = "football-notes-media"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "football-notes-render"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "fontdb",
  "football-notes-core",
@@ -1303,7 +1303,7 @@ dependencies = [
 
 [[package]]
 name = "football-notes-vision"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "football-notes-core",
  "image",

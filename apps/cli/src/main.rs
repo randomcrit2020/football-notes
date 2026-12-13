@@ -35,9 +35,10 @@ enum Command {
         /// Image files or folders of images.
         #[arg(required = true)]
         images: Vec<PathBuf>,
-        /// Folder holding pnlcalib_kp.onnx and pnlcalib_lines.onnx.
-        #[arg(long, default_value = "models/pnlcalib")]
-        models: PathBuf,
+        /// Folder holding pnlcalib_kp.onnx and pnlcalib_lines.onnx (default: `models/pnlcalib`
+        /// here or next to the program).
+        #[arg(long)]
+        models: Option<PathBuf>,
         /// Write <stem>-overlay.png and <stem>.json here.
         #[arg(long)]
         out_dir: Option<PathBuf>,
@@ -293,6 +294,7 @@ fn main() -> Result<()> {
         Command::Detect { projects, models, no_sam, overlay_dir } => detect::run(App::new(models.config(&cuda_dirs, 0)), &projects, !no_sam, overlay_dir.as_deref()),
         Command::Calibrate { images, models, out_dir, device, no_lines, project_dir } => {
             let providers = providers_for(device, &cuda_dirs);
+            let models = models.unwrap_or_else(|| find_models().join("pnlcalib"));
             run_calibrate(&images, &models, out_dir.as_deref(), project_dir.as_deref(), providers, !no_lines)
         }
     }

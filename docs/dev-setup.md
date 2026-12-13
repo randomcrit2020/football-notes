@@ -291,3 +291,20 @@ Headless checks: `cargo test -p football-notes-gui` drives the real window (clic
 and writes screenshots to `target/tmp/gui-*.png`. With `FOOTBALL_NOTES_LONG_VIDEO=<path>`,
 `cargo test -p football-notes-gui --release -- --ignored --nocapture` also times scrubbing on a
 long recording.
+
+The README pictures come from
+`cargo test -p football-notes-gui --release -- --ignored readme_screenshots`, which writes
+`docs/images/`. The editor shot needs the local demo project on a broadcast frame
+(`samples/projects/demo-0520.fnotes.json`, git-ignored) and is skipped without it; the other
+three use a pitch drawn by the test.
+
+Before a commit:
+
+```powershell
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+Debug builds keep line numbers for our crates and no debug info for dependencies
+(`[profile.dev]` in `Cargo.toml`); a full test build is about 4 GB. Cargo never deletes old
+builds, so `target\debug` grows over time: `cargo clean --profile dev` clears it.
