@@ -235,7 +235,9 @@ watch; its changes show up straight away. `--models` and `--device` work as in t
   and the status line says who they are (a name label they had is rewritten). Change… reopens
   the list, Done (or Esc, or empty grass) finishes, "Next unnamed player" goes on to the next.
   The players list shows each matched player's number and name; hovering a row, or a player in
-  the picture, outlines them and tags them with their id (and name).
+  the picture, outlines them and tags them with their id (and name). While a player is selected
+  or the pointer is over the list, every player shows a small id tag (dimmer once named), and a
+  click on a tag picks that player; I or "IDs" in the view bar keeps the tags up.
 - **Rings and labels:** a click with the Ring tool on a player makes a ring sized to them
   (hovering shows it first); drag its dots to adjust. A label placed or dragged onto a ring, or
   onto a ringed player, points at the ring's centre and its line starts at the ring's edge;
@@ -253,8 +255,8 @@ watch; its changes show up straight away. `--models` and `--device` work as in t
   with what it is ("Run arrow, 14 m", "Ring on (8) César Palacios"). Click one to select and
   edit it, ↑ ↓ to step through, Hide/Show per row (hidden drawings stay in the project but are
   not drawn or exported).
-- **View:** the bar at the bottom left zooms out/in, fits (Ctrl+0), shows actual pixels (Ctrl+1)
-  and locks the view (L). Mouse wheel zooms at the pointer, a trackpad scrolls and pinches,
+- **View:** the bar at the bottom left zooms out/in, fits (Ctrl+0), shows actual pixels (Ctrl+1),
+  shows every player's id tag (I) and locks the view (L). Mouse wheel zooms at the pointer, a trackpad scrolls and pinches,
   Shift+wheel pans sideways, dragging empty space pans. The picture always stays in the window.
   Locked, dragging and the wheel leave the view alone, so drawing never moves it by accident.
 - **Camera (C):** how the camera fits the pitch. Yellow lines are the pitch markings where the

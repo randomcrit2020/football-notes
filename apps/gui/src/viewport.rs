@@ -85,7 +85,7 @@ pub fn viewport(g: &Gui) -> El {
         .on_layout(|g: &mut Gui, r: [f32; 4]| g.viewport = [r[2].max(1.0), r[3].max(1.0)])
         .child(picture)
         .child(overlay)
-        .children(player_tag(g, &m))
+        .children(player_tags(g, &m))
         .child(view_bar(g))
         .child(crate::help::button(g))
         .children(crate::help::panel(g))
@@ -139,31 +139,70 @@ fn overlay(g: &Gui, m: &ViewMap) -> Shape {
     s
 }
 
-/// A small tag over the hovered (or else the selected) player: their id, and who they are when
-/// matched to the line-up.
-fn player_tag(g: &Gui, m: &ViewMap) -> Option<El> {
-    let id = g.hover_player.as_ref().or(g.selected_player.as_ref())?;
-    let d = g.doc.detection(id)?;
-    let text = match crate::match_view::player_name(g, d) {
+/// Whether every player shows their id tag: the IDs toggle, or while picking a player (one is
+/// selected, or the pointer is over the players list). Not in the Camera tool or mid-drawing.
+pub fn all_tags(g: &Gui) -> bool {
+    g.tool != Tool::Camera && g.gesture.is_none() && (g.show_ids || g.selected_player.is_some() || g.hover_from_list)
+}
+
+/// Id tags over the players. With [`all_tags`] every player has one, which selects them when
+/// clicked; named players' tags are dimmer, so the ones still to name stand out. The hovered (or
+/// else the selected) player's tag also says who they are when matched to the line-up, and is
+/// the only tag otherwise.
+fn player_tags(g: &Gui, m: &ViewMap) -> Vec<El> {
+    let focus = g.hover_player.as_ref().or(g.selected_player.as_ref());
+    let text = |d: &football_notes_core::players::Detection| match crate::match_view::player_name(g, d) {
         Some(n) => format!("{} · {n}", d.id),
         None => d.id.clone(),
     };
-    let at = m.to_view([d.bbox[0], d.bbox[1]]);
-    Some(
-        row()
-            .key("player-tag")
-            .inert()
-            .absolute(at[0].max(0.0), (at[1] - 20.0).max(0.0))
-            .h(18.0)
-            .px(5.0)
-            .radius(4.0)
-            .center_y()
-            .fill(Color { a: 0.85, ..panel() })
-            .border(1.0, Color { a: 0.8, ..accent() })
-            .child(rune::text(text).font(rune::TextStyle::new(11.0, 600.0)).color(crate::theme::text_color())),
-    )
+    if !all_tags(g) {
+        let Some(d) = focus.and_then(|id| g.doc.detection(id)) else { return Vec::new() };
+        let at = m.to_view([d.bbox[0], d.bbox[1]]);
+        return vec![tag(text(d), true, false).key("player-tag").inert().absolute(at[0].max(0.0), (at[1] - 20.0).max(0.0))];
+    }
+    let mut tags = Vec::new();
+    for d in g.doc.detections.iter().filter(|d| d.class == football_notes_core::players::Class::Person) {
+        let lit = focus == Some(&d.id);
+        let named = crate::match_view::player_name(g, d).is_some();
+        let at = m.to_view([(d.bbox[0] + d.bbox[2]) / 2.0, d.bbox[1]]);
+        let (id, hover) = (d.id.clone(), d.id.clone());
+        let el = tag(if lit { text(d) } else { d.id.clone() }, lit, named && !lit)
+            .key(format!("player-tag-{}", d.id))
+            .absolute((at[0] - 12.0).max(0.0), (at[1] - 19.0).max(0.0))
+            .on_hover_change(move |g: &mut Gui, inside: bool, _: &mut Tx| {
+                if inside {
+                    g.hover_player = Some(hover.clone());
+                    g.hover_from_list = false;
+                } else if g.hover_player.as_deref() == Some(hover.as_str()) && !g.hover_from_list {
+                    g.hover_player = None;
+                }
+            })
+            .on_press(move |g: &mut Gui| {
+                g.select(None);
+                g.selected_player = Some(id.clone());
+                g.roster_open = None;
+            });
+        tags.push((lit, el));
+    }
+    // The lit tag on top of its neighbours.
+    tags.sort_by_key(|(lit, _)| *lit);
+    tags.into_iter().map(|(_, el)| el).collect()
 }
 
+fn tag(text: String, lit: bool, dim: bool) -> El {
+    row()
+        .h(if lit { 18.0 } else { 16.0 })
+        .px(if lit { 5.0 } else { 3.0 })
+        .radius(4.0)
+        .center_y()
+        .fill(Color { a: if dim { 0.55 } else { 0.9 }, ..panel() })
+        .border(1.0, Color { a: if lit { 0.9 } else if dim { 0.25 } else { 0.6 }, ..accent() })
+        .child(
+            rune::text(text)
+                .font(rune::TextStyle::new(if lit { 11.0 } else { 10.0 }, 600.0))
+                .color(Color { a: if dim { 0.6 } else { 1.0 }, ..crate::theme::text_color() }),
+        )
+}
 /// Flattened primitives as canvas shapes, in viewport points.
 pub fn prims_to_shape(mut s: Shape, prims: &[Prim], m: &ViewMap) -> Shape {
     let pts = |c: &[football_notes_render::prim::P]| c.iter().map(|p| m.to_view([p.x, p.y])).collect::<Vec<_>>();
@@ -485,6 +524,14 @@ fn view_bar(g: &Gui) -> El {
         .child(Button::new("+").disabled(g.zoom >= ZOOM_MAX - 1e-3).on_press(|g: &mut Gui| g.zoom_by(1.25, None)).help("Zoom in (Ctrl++)").build(&k).key("zoom-in"))
         .child(Button::new("Fit").pressed(g.zoom <= ZOOM_MIN + 1e-3).on_press(|g: &mut Gui| g.fit_view()).help("Whole picture (Ctrl+0)").build(&k).key("zoom-fit"))
         .child(Button::new("1:1").on_press(|g: &mut Gui| g.actual_pixels()).help("Actual pixels (Ctrl+1)").build(&k).key("zoom-actual"))
+        .child(
+            Button::new("IDs")
+                .pressed(g.show_ids)
+                .on_press(|g: &mut Gui| g.show_ids = !g.show_ids)
+                .help("Show every player's id tag; click one to pick that player (I)")
+                .build(&k)
+                .key("show-ids"),
+        )
         .child(
             Button::new(if g.view_locked { "Locked" } else { "Lock" })
                 .pressed(g.view_locked)

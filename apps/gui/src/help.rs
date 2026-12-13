@@ -56,6 +56,7 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("Actual pixels", "Ctrl+1"),
             ("Zoom in / out", "+ / −"),
             ("Lock the view", "L"),
+            ("Every player's id tag (click one to pick them)", "I"),
         ],
     ),
     (

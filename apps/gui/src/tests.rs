@@ -1082,7 +1082,7 @@ fn line_ups_and_naming_players() {
     rt.pointer_move(rx, ry);
     settle(&mut rt);
     assert_eq!(rt.state.hover_player.as_deref(), Some("p1"), "hovering the row");
-    assert!(rt.find("player-tag").is_some(), "a tag over the player");
+    assert!(rt.find("player-tag-p1").is_some(), "a tag over the player (every player has one while picking from the list)");
     assert_eq!(crate::match_view::player_name(&rt.state, rt.state.doc.detection("p1").unwrap()).as_deref(), Some("(7) Saka"));
     shot(&mut rt, "player-hover");
     // Hovering the player in the picture does the same; off them, it goes.
@@ -1093,7 +1093,7 @@ fn line_ups_and_naming_players() {
     let off = at(&rt, [feet[0] + 200.0, feet[1] - 150.0]);
     rt.pointer_move(off.0, off.1);
     settle(&mut rt);
-    assert!(rt.state.hover_player.is_none() && rt.find("player-tag").is_none());
+    assert!(rt.state.hover_player.is_none() && rt.find("player-tag").is_none() && rt.find("player-tag-p1").is_none());
     rt.update(|g, _| g.selected_player = Some("p1".into()));
     settle(&mut rt);
     shot(&mut rt, "who-is-this");
@@ -1183,6 +1183,53 @@ fn line_ups_and_naming_players() {
     assert_eq!(rt.state.doc.annotations[2].style.font.family, "Oswald", "unchanged");
     assert!(rt.find("f-font-name").is_some(), "still open to fix the name");
     shot(&mut rt, "font-list");
+}
+
+#[test]
+fn every_player_shows_a_tag_to_pick_from() {
+    let dir = tmp("all-tags");
+    let p = drawn_pitch(&dir, "pitch");
+    let mut rt = runtime(&dir);
+    rt.update(|g, _| crate::files::open(g, &p));
+    settle(&mut rt);
+    let all = |rt: &Runtime<Gui>| SHOT_PLAYERS.iter().all(|(id, _, _)| rt.find(&format!("player-tag-{id}")).is_some());
+    let none = |rt: &Runtime<Gui>| SHOT_PLAYERS.iter().all(|(id, _, _)| rt.find(&format!("player-tag-{id}")).is_none());
+    assert!(none(&rt), "no tags until asked");
+    // I (or the IDs button) shows every player's tag.
+    key(&mut rt, Key::Text("i".into()), false);
+    settle(&mut rt);
+    assert!(rt.state.show_ids && all(&rt), "a tag on every player");
+    shot(&mut rt, "all-tags");
+    // Hovering a tag lights that player, and the tag stays put.
+    let (hx, hy) = rt.find("player-tag-p3").unwrap();
+    rt.pointer_move(hx, hy);
+    settle(&mut rt);
+    assert_eq!(rt.state.hover_player.as_deref(), Some("p3"));
+    let (lx, ly) = rt.find("player-tag-p3").expect("the same tag, lit");
+    assert!((lx - hx).abs() < 4.0 && (ly - hy).abs() < 4.0, "it grows a little in place, still under the pointer");
+    rt.pointer_move(hx + 1.0, hy);
+    settle(&mut rt);
+    assert_eq!(rt.state.hover_player.as_deref(), Some("p3"), "no flicker");
+    // Clicking a tag picks that player; with one picked, the tags stay up to pick another.
+    rt.click("player-tag-p9");
+    settle(&mut rt);
+    assert_eq!(rt.state.selected_player.as_deref(), Some("p9"));
+    rt.click("show-ids");
+    settle(&mut rt);
+    assert!(!rt.state.show_ids && all(&rt), "tags stay while a player is selected");
+    rt.click("player-tag-p2");
+    settle(&mut rt);
+    assert_eq!(rt.state.selected_player.as_deref(), Some("p2"));
+    // Nothing selected and IDs off: gone. The Camera tool never shows them.
+    rt.update(|g, _| g.selected_player = None);
+    let off = at(&rt, [40.0, 40.0]);
+    rt.pointer_move(off.0, off.1);
+    settle(&mut rt);
+    assert!(none(&rt));
+    key(&mut rt, Key::Text("i".into()), false);
+    key(&mut rt, Key::Text("c".into()), false);
+    settle(&mut rt);
+    assert!(rt.state.show_ids && none(&rt), "not in the Camera tool");
 }
 
 // ---------------------------------------------------------------------------------------------

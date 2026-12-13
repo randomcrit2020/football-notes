@@ -126,6 +126,7 @@ fn on_key(g: &mut Gui, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Text(t) if !ev.mods.cmd && g.has_picture() && (t == "+" || t == "=") => g.zoom_by(1.25, None),
         Key::Text(t) if !ev.mods.cmd && g.has_picture() && t == "-" => g.zoom_by(1.0 / 1.25, None),
         Key::Text(t) if !ev.mods.cmd && !ev.mods.alt && g.has_picture() && t.eq_ignore_ascii_case("l") => g.view_locked = !g.view_locked,
+        Key::Text(t) if !ev.mods.cmd && !ev.mods.alt && g.has_picture() && t.eq_ignore_ascii_case("i") => g.show_ids = !g.show_ids,
         Key::Command('g') if g.gallery.is_some() => {
             g.mode = if g.mode == Mode::Gallery { Mode::Editor } else { Mode::Gallery };
             if g.mode == Mode::Gallery {

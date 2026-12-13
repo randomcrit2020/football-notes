@@ -323,6 +323,8 @@ pub struct Gui {
     pub hover_player: Option<String>,
     /// `hover_player` came from the players list (leaving a row clears only its own hover).
     pub hover_from_list: bool,
+    /// Every player shows their id tag (I, or "IDs" in the view bar), to pick one directly.
+    pub show_ids: bool,
     /// The label inspector shows a field for a font name typed in.
     pub font_custom: Option<CustomFont>,
 }
@@ -377,6 +379,7 @@ impl Gui {
             help_open: false,
             roster_open: None,
             hover_player: None,
+            show_ids: false,
             hover_from_list: false,
         };
         g.worker.submit(Job::Refresh);
