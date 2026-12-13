@@ -1,0 +1,3 @@
+# Rune's headless --snap overflows the default 1 MiB Windows main-thread stack in debug builds.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "link-arg=/STACK:8388608"]

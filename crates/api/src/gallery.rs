@@ -743,6 +743,23 @@ impl App {
         Ok(Output { value: json!({ "copied": out }), image: None })
     }
 
+    /// A small render of every entry (`width` pixels wide), by entry id, in gallery order. The
+    /// entry that was open stays open. Entries that fail to render are left out.
+    pub fn entry_thumbnails(&mut self, width: u32) -> Result<Vec<(String, image::RgbaImage)>, ApiError> {
+        let ids = self.gal()?.ids(&[])?;
+        let out = self.for_entries(&ids, |app, _| -> Result<image::RgbaImage, ApiError> {
+            let img = app.render_image()?;
+            let h = (img.height() as f64 * width as f64 / img.width().max(1) as f64).round().max(1.0) as u32;
+            Ok(image::imageops::resize(&img, width, h, image::imageops::FilterType::Triangle))
+        })?;
+        Ok(out.into_iter().filter_map(|(id, r)| r.ok().map(|img| (id, img))).collect())
+    }
+
+    /// The id of the gallery entry that is the current project, if any.
+    pub fn open_entry_id(&self) -> Option<String> {
+        self.current_entry()
+    }
+
     fn gallery_info(&self) -> Result<Value, ApiError> {
         let g = self.gal()?;
         let current = self.current_entry();

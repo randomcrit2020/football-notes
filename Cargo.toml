@@ -8,9 +8,9 @@ members = [
     "crates/data",
     "crates/api",
     "apps/cli",
+    "apps/gui",
 ]
-# Proof-of-concept crates are standalone workspaces (Rune needs its own
-# [patch.crates-io] forks, which must not leak into the main workspace yet).
+# Proof-of-concept crates are standalone workspaces.
 exclude = ["poc"]
 
 [workspace.package]
@@ -38,3 +38,21 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 tiny-skia = "0.12"
+rune = { git = "https://github.com/anomalyco/rune", rev = "d81a070ccbb97d4352779c2a7dce3fdb587ee5d2" }
+
+# Rune's forks: Cargo does not inherit [patch] from a git dependency, so every entry in Rune's
+# root Cargo.toml is repeated here at the same rev. Only the GUI uses these crates.
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "d81a070ccbb97d4352779c2a7dce3fdb587ee5d2" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "d81a070ccbb97d4352779c2a7dce3fdb587ee5d2" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "d81a070ccbb97d4352779c2a7dce3fdb587ee5d2" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "d81a070ccbb97d4352779c2a7dce3fdb587ee5d2" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "d81a070ccbb97d4352779c2a7dce3fdb587ee5d2" }
+
+# Rune is slow unoptimised; dependencies build with optimisation even in debug builds.
+[profile.dev.package."*"]
+opt-level = 2
+[profile.dev.package.football-notes-render]
+opt-level = 2
+[profile.dev.package.football-notes-vision]
+opt-level = 2

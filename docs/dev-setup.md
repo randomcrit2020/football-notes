@@ -34,10 +34,10 @@ cargo run --release --manifest-path poc/ort-cuda/Cargo.toml -- poc/ort-cuda/synt
 
 ## Rune
 
-The GUI pins Rune to one `dev` revision and repeats Rune's `[patch.crates-io]` entries at the
-same rev (see `poc/rune-viewport/Cargo.toml`). The first build compiles all of Rune and takes a
-while. On Windows, debug builds need an 8 MiB main-thread stack for headless `--snap`
-(`poc/rune-viewport/.cargo/config.toml`).
+The GUI (`apps/gui`) pins Rune to one `dev` revision and repeats Rune's `[patch.crates-io]`
+entries at the same rev in the root `Cargo.toml`. The first build compiles all of Rune and takes
+about five minutes. On Windows the main thread needs an 8 MiB stack (`.cargo/config.toml`). The
+original proof of concept is still in `poc/rune-viewport`:
 
 ```powershell
 cargo run --manifest-path poc/rune-viewport/Cargo.toml -- samples/frames/motd1212-mci-che-0520.png
@@ -187,3 +187,42 @@ A gallery is a folder holding all the screenshots of one article: `<folder>.fnot
 ```
 
 The export folder (default `export/` inside the gallery) gets `01-<slug>.jpg`, … in gallery order, `article.md` and `article.html` with each picture's alt text and caption, and `contact-sheet.png` for a quick review. Unchanged files are left alone. `add_entry` with `video` and `time` needs `ffmpeg` on PATH.
+
+## Desktop editor
+
+```powershell
+cargo run --release -p football-notes-gui -- samples\frames\motd1212-ful-bre-3720.png
+cargo run --release -p football-notes-gui -- path\to\article            # a gallery folder
+cargo run --release -p football-notes-gui -- path\to\match.mkv --api 8790
+```
+
+Open (or drop on the window) a frame, a project, a gallery or a video. `--api PORT` also serves
+the HTTP API and MCP (`/mcp`) on the open project, so an agent can work in the window while you
+watch; its changes show up straight away. `--models` and `--device` work as in the CLI.
+
+- **Editor:** tools on the left (V select, R ring, P pass, A run, W dribble, Z zone, K link,
+  D distance, T label, S spotlight, F freehand), inspector on the right. Drawings snap to a
+  player's feet, are placed on the pitch when the camera is known, and can be dragged by their
+  handles or moved whole. Click a player to change their team or give them a ring or a name.
+  Ctrl+Z / Ctrl+Y, Delete, Ctrl+S, Ctrl+O, Ctrl+E export, wheel or pinch to zoom, Ctrl+0 to fit.
+- **Gallery:** Ctrl+G or the Editor/Gallery switch. Thumbnails in article order with what each
+  still needs; caption and alt text, order, process all, house style, export. While editing a
+  gallery picture the filmstrip along the bottom (or Page Up / Page Down) moves between them.
+- **Video:** the frame fills the window, with a timeline for the whole video and a fine one for
+  the minute around the current moment. ← → one frame, Shift ±1 s, Ctrl ±10 s, ↑ ↓ ±1 min,
+  Home/End, a "Go to" box (`47:12.5`, `1:02:03`), Enter takes the frame, F hides the panels.
+  With a gallery open each frame becomes a picture and the video stays open for the next one;
+  otherwise the frame is saved next to the video and opened for drawing.
+
+How video stays quick: one `ffmpeg` process stays open per video and streams raw frames
+(`media::FrameReader`), so a step forward costs about 3.5 ms instead of the ~200 ms it takes to
+start ffmpeg and open a file. Frames already seen are kept in memory (about 640 MB), so stepping
+back is instant; stepping back past them restarts a second earlier. Only the newest request is
+decoded while you drag, on a thread of its own. Measured on a 65-minute 1080p50 recording on a
+network share: a jump anywhere is 270–340 ms. GPU decoding (`-hwaccel cuda` / `d3d11va`) was
+slower for single frames, and keyframe-only seeking was no faster, so neither is used.
+
+Headless checks: `cargo test -p football-notes-gui` drives the real window (clicks, drags, keys)
+and writes screenshots to `target/tmp/gui-*.png`. With `FOOTBALL_NOTES_LONG_VIDEO=<path>`,
+`cargo test -p football-notes-gui --release -- --ignored --nocapture` also times scrubbing on a
+long recording.

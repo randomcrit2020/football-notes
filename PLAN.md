@@ -288,12 +288,13 @@ A gallery groups the frames of one piece of work, for example all screenshots of
   - Left: tools (drawing types).
   - Centre: viewport with zoom/pan.
   - Right: inspector (style, layer, space, roll, lift, label template).
-  - Bottom: video timeline when a video is open.
+  - Video: while a video is open, the frame picker takes the middle (see the video view below).
   - Panels: Players/Roster and Match.
 - **Gallery view:** a grid of rendered thumbnails in article order.
   - Drag to reorder. Caption and alt text are edited under each thumbnail.
   - Badges show entries that need attention: not calibrated, players not detected, unsure team assignments, drawings skipped, unsaved changes.
   - Double-click opens the entry in the editor. Multi-select allows batch calibrate/detect, apply house style, export selected and delete.
+- **Video view:** the frame as large as the window allows; a timeline for the whole video and a fine one for the minute around the current moment (a 90-minute match on one bar is several seconds a pixel); frame, second, 10-second and minute steps on buttons and arrow keys; a "go to" box; taken moments listed and marked on the timeline. Frames stream from one long-lived ffmpeg per video with a frame cache (see M6 results).
 - **Filmstrip:** while editing an entry of a gallery, a strip of thumbnails along the bottom jumps between entries (also Page Up/Page Down), so a set of screenshots can be marked up one after another without leaving the editor.
 - **Viewport:** a `Pixels` element showing the core's composite (updated with `set_shared`), a `canvas` overlay for live drag previews, and the player cutout layer above the "under players" previews, so occlusion is visible while dragging.
 - **Interaction:** pointer positions map to image pixels (`SurfaceFit::source_point`), then to the pitch through the inverse homography. Hit-testing on drawings happens in core geometry.
@@ -480,6 +481,17 @@ M1, M2 and M3 can be built in parallel once M0 is done.
 - **Tests:** 27 core, 1 media, 5 API unit, 2 gallery integration (an article gallery from synthetic projects; entries grabbed from a generated video, skipped when ffmpeg is missing), plus the earlier suites. Clippy is clean.
 - **Not done:** "Collect files" (copying outside images into the gallery folder), the gallery-level match link (M7), per-entry web bundles (M8), and the GUI gallery view and filmstrip (M6).
 - **M5 is done.**
+
+### M6 results (2026-12-13)
+
+- **App:** `apps/gui` (`football-notes-gui`), Rune at the pinned rev, dark theme (its own sRGB palette, window forced to the dark scheme). Every button and gesture is an `App::call` on the shared `App`, run in order on a worker thread; results come back to the UI through the Rune waker. Edits from HTTP/MCP clients (`--api PORT`) bump the App's revision and the window refreshes.
+- **Editor:** tools column, viewport (fit, wheel/pinch zoom, pan), inspector. Drawings are built from pointer gestures in pitch metres when the camera is known (snapped to players' feet), previewed live through the real renderer's geometry, and edited by handles or moved whole on the grass; changes go out as merge patches (one undo step each). Hit-testing (`render::hit`) works on the flattened drawing geometry, topmost first. Inspector: colour, width, opacity, shadow, zone fill, arrow line/lift/head/bend, ring radius, label text/frame/size/font/colour, layer and order, delete, "use as house style". Players: click to select, team buttons (kept as manual fixes), quick ring or name label with the names already used.
+- **Gallery view and filmstrip:** thumbnail grid in article order with badges (no camera, no players, no drawings, unsaved, missing file), caption and alt text, earlier/later, open, remove, add images or frames from a video, process all, apply house style, export. The filmstrip and Page Up/Down move between pictures while editing.
+- **Video:** the frame picker described in §10. Speed work, measured on the 65-minute 1080p50 recording on a network share: a single frame through the ffmpeg CLI costs about 200 ms whatever the seek mode, almost all of it starting ffmpeg and opening the file; decoding more frames after that is ~0.4 ms each (3.5 ms with RGBA output). So `media::FrameReader` keeps one ffmpeg open per video and reads raw frames forward; the GUI's video thread (`scrub.rs`) keeps a 640 MB frame cache, backfills a second when stepping back past it, and decodes only the newest request. Result: step forward 3.5 ms, step back over seen frames instant, a jump 270–340 ms. CUDA/D3D11 decoding was slower for single frames, and keyframe-only seeking no faster. Taken frames are stored at their frame time rounded down to the millisecond, so the saved picture is exactly the frame on screen (tested).
+- **Keyboard:** tool letters, Ctrl+Z/Y/S/O/E/G/0, Delete, Escape, Enter, Page Up/Down; in the video view arrows, Home/End, Enter, F. Text fields keep their own keys (the app's handler only sees keys no focused field took; tested).
+- **Tests:** 11 headless GUI tests through the real view (draw, select, move, delete/undo, restyle, label, team change; gallery caption/order/open/filmstrip/save; API edits reaching the window; typing in a field; video scrubbing; the decoder's reuse, cache, backfill and frame identity; taking moments into a gallery), plus 2 ignored ones for a long recording (`FOOTBALL_NOTES_LONG_VIDEO`). Screenshots go to `target/tmp/gui-*.png`. Clippy is clean.
+- **Not done:** drag-to-reorder and multi-select in the gallery (buttons instead); the "unsure team" and "drawings skipped" badges; occlusion during live drag previews (the preview is drawn over the players until it is placed); arrow roll and the drawing space in the inspector; instant drag previews over the whole video (a background keyframe "storyboard", about 40 s to build for a 65-minute file, would give them).
+- **M6 is done.**
 
 ---
 

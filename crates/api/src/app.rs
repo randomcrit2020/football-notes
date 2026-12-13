@@ -201,11 +201,14 @@ pub struct App {
     models: Models,
     fonts: Option<Fonts>,
     pub config: Config,
+    /// Bumped after every call that may have changed the project or gallery.
+    revision: u64,
+    on_change: Option<Box<dyn Fn(u64) + Send>>,
 }
 
 impl App {
     pub fn new(config: Config) -> App {
-        App { session: Session::default(), project: None, saved: Some(Document::default()), gallery: None, frame: None, models: Models::default(), fonts: None, config }
+        App { session: Session::default(), project: None, saved: Some(Document::default()), gallery: None, frame: None, models: Models::default(), fonts: None, config, revision: 0, on_change: None }
     }
 
     pub fn doc(&self) -> &Document {
@@ -240,9 +243,34 @@ impl App {
         Ok(path)
     }
 
+    /// Counts the calls that may have changed the project or gallery.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Called with the new revision after every call that may have changed something, from
+    /// whichever thread made the call (the GUI uses it to follow HTTP and MCP calls).
+    pub fn set_on_change(&mut self, f: impl Fn(u64) + Send + 'static) {
+        self.on_change = Some(Box::new(f));
+    }
+
     /// Runs one command by name. `args` is the command's argument object (or null). With
     /// `preview`, commands that change the picture also return a preview image.
     pub fn call(&mut self, name: &str, args: Value, preview: bool) -> Result<Output, ApiError> {
+        let read_only = catalog::find(name).is_some_and(|t| t.read_only);
+        let result = self.call_inner(name, args, preview);
+        // A failed call can still have changed things (a grabbed frame, a file), so listeners
+        // hear about every call that isn't read-only.
+        if !read_only {
+            self.revision += 1;
+            if let Some(f) = &self.on_change {
+                f(self.revision);
+            }
+        }
+        result
+    }
+
+    fn call_inner(&mut self, name: &str, args: Value, preview: bool) -> Result<Output, ApiError> {
         let tool = catalog::find(name).ok_or_else(|| ApiError::new(ErrorKind::UnknownCommand, format!("no command named {name:?}")))?;
         let mut obj = match args {
             Value::Object(m) => m,
@@ -516,6 +544,30 @@ impl App {
         let fonts = self.fonts.get_or_insert_with(Fonts::system);
         let mask = occlusion_mask(doc, frame);
         Ok(render_document(doc, frame, mask.as_ref(), fonts))
+    }
+
+    /// The frame's size in pixels.
+    pub fn frame_size(&mut self) -> Result<(u32, u32), ApiError> {
+        Ok(self.frame()?.dimensions())
+    }
+
+    /// The frame with every drawing, at full size (what `render` writes).
+    pub fn render_image(&mut self) -> Result<RgbaImage, ApiError> {
+        Ok(self.render_full()?.image)
+    }
+
+    /// The frame alone, without drawings.
+    pub fn frame_image(&mut self) -> Result<RgbaImage, ApiError> {
+        Ok(self.frame()?.clone())
+    }
+
+    /// The drawings flattened to frame pixels, in paint order: for hit-testing and outlines.
+    pub fn flattened(&mut self) -> Result<Vec<football_notes_render::prim::Group>, ApiError> {
+        let size = self.frame_size()?;
+        let fonts = self.fonts.get_or_insert_with(Fonts::system);
+        let (mut layers, _) = football_notes_render::flatten::flatten_document(&self.session.doc, size, fonts);
+        layers.sort_by_key(|(layer, _)| *layer); // stable: document order within a layer
+        Ok(layers.into_iter().map(|(_, g)| g).collect())
     }
 
     /// `doc`'s drawings (screen space, no players) over `base`.

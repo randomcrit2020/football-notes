@@ -3,6 +3,7 @@
 pub mod blur;
 pub mod debug;
 pub mod flatten;
+pub mod hit;
 pub mod occlusion;
 pub mod prim;
 pub mod raster;

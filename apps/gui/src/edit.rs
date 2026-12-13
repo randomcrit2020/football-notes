@@ -1,0 +1,529 @@
+//! Editing without the window: pointer gestures in frame pixels become drawings, drawings get
+//! handles, and handles move. Everything here is plain data, so it is tested without Rune.
+//!
+//! Drawings are made in pitch metres when the frame is calibrated (so they follow the
+//! perspective), and in frame pixels otherwise.
+
+use football_notes_core::annotation::{Annotation, Hole, LineKind, Shape, Space};
+use football_notes_core::document::Document;
+use football_notes_core::players::Class;
+use nalgebra::{Point2, Point3};
+use serde_json::{Value, json};
+
+pub type Px = [f64; 2];
+
+/// What a press-drag-release (or a series of clicks) in the viewport makes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tool {
+    Select,
+    Ring,
+    Arrow(LineKind),
+    Zone,
+    Link,
+    Distance,
+    Label,
+    Spotlight,
+    Freehand,
+}
+
+impl Tool {
+    pub const ALL: [Tool; 11] = [
+        Tool::Select,
+        Tool::Ring,
+        Tool::Arrow(LineKind::Solid),
+        Tool::Arrow(LineKind::Dashed),
+        Tool::Arrow(LineKind::Wavy),
+        Tool::Zone,
+        Tool::Link,
+        Tool::Distance,
+        Tool::Label,
+        Tool::Spotlight,
+        Tool::Freehand,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Tool::Select => "Select",
+            Tool::Ring => "Ring",
+            Tool::Arrow(LineKind::Solid) => "Pass",
+            Tool::Arrow(LineKind::Dashed) => "Run",
+            Tool::Arrow(LineKind::Wavy) => "Dribble",
+            Tool::Zone => "Zone",
+            Tool::Link => "Link",
+            Tool::Distance => "Distance",
+            Tool::Label => "Label",
+            Tool::Spotlight => "Spotlight",
+            Tool::Freehand => "Freehand",
+        }
+    }
+
+    /// Keyboard shortcut.
+    pub fn key(self) -> &'static str {
+        match self {
+            Tool::Select => "v",
+            Tool::Ring => "r",
+            Tool::Arrow(LineKind::Solid) => "p",
+            Tool::Arrow(LineKind::Dashed) => "a",
+            Tool::Arrow(LineKind::Wavy) => "w",
+            Tool::Zone => "z",
+            Tool::Link => "k",
+            Tool::Distance => "d",
+            Tool::Label => "t",
+            Tool::Spotlight => "s",
+            Tool::Freehand => "f",
+        }
+    }
+
+    /// Tools built from clicked points (finished with Enter or a double click) rather than one
+    /// drag.
+    pub fn is_multi_click(self) -> bool {
+        matches!(self, Tool::Zone | Tool::Link)
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            Tool::Select => "Click a drawing to select it; drag it or its handles to move them. Delete removes it.",
+            Tool::Ring => "Click a player (or the grass) for a ring; drag to size it.",
+            Tool::Arrow(_) => "Drag from start to end. Starting on a player starts at their feet.",
+            Tool::Zone => "Click the corners, then press Enter or double-click.",
+            Tool::Link => "Click the players to link, then press Enter or double-click.",
+            Tool::Distance => "Drag between two points (or players).",
+            Tool::Label => "Click a player to name them.",
+            Tool::Spotlight => "Drag over the area to keep lit.",
+            Tool::Freehand => "Draw with the mouse.",
+        }
+    }
+}
+
+/// Converts between frame pixels and the space new drawings use.
+pub struct Mapping<'a> {
+    doc: &'a Document,
+}
+
+impl<'a> Mapping<'a> {
+    pub fn new(doc: &'a Document) -> Mapping<'a> {
+        Mapping { doc }
+    }
+
+    pub fn space(&self) -> Space {
+        if self.doc.calibration.is_some() { Space::Pitch } else { Space::Screen }
+    }
+
+    /// A frame pixel in `space` (pitch metres on the grass, or the pixel itself).
+    pub fn to_space(&self, px: Px, space: Space) -> Option<Px> {
+        match space {
+            Space::Screen => Some(px),
+            Space::Pitch => {
+                let cam = self.doc.calibration.as_ref()?.camera;
+                cam.unproject_to_height(Point2::new(px[0], px[1]), 0.0).map(|w| [w.x, w.y])
+            }
+        }
+    }
+
+    pub fn to_pixel(&self, p: Px, space: Space) -> Option<Px> {
+        match space {
+            Space::Screen => Some(p),
+            Space::Pitch => {
+                let cam = self.doc.calibration.as_ref()?.camera;
+                cam.project(&Point3::new(p[0], p[1], 0.0)).map(|q| [q.x, q.y])
+            }
+        }
+    }
+
+    /// The person whose box contains `px` (the smallest box when they overlap).
+    pub fn player_at(&self, px: Px) -> Option<&'a football_notes_core::players::Detection> {
+        self.doc
+            .detections
+            .iter()
+            .filter(|d| d.class == Class::Person && px[0] >= d.bbox[0] && px[0] <= d.bbox[2] && px[1] >= d.bbox[1] && px[1] <= d.bbox[3])
+            .min_by(|a, b| area(a.bbox).total_cmp(&area(b.bbox)))
+    }
+
+    /// `px` in `space`, snapped to a player's feet when it lands on a player.
+    pub fn snap(&self, px: Px, space: Space) -> Option<Px> {
+        if let Some(d) = self.player_at(px) {
+            return match space {
+                Space::Pitch => d.pitch.or_else(|| self.to_space(d.foot, space)),
+                Space::Screen => Some(d.foot),
+            };
+        }
+        self.to_space(px, space)
+    }
+}
+
+fn area(b: [f64; 4]) -> f64 {
+    (b[2] - b[0]) * (b[3] - b[1])
+}
+
+fn dist(a: Px, b: Px) -> f64 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt()
+}
+
+/// Rounds coordinates to centimetres (or tenths of a pixel), so saved files stay tidy.
+fn tidy(p: Px, space: Space) -> Value {
+    let k = if space == Space::Pitch { 100.0 } else { 10.0 };
+    json!([(p[0] * k).round() / k, (p[1] * k).round() / k])
+}
+
+/// The `add_annotation` argument a finished gesture makes, or `None` when the gesture is too
+/// small or lands off the pitch. `points` are frame pixels: press and release for drags, every
+/// click for multi-click tools, every sample for freehand.
+pub fn build(tool: Tool, points: &[Px], doc: &Document) -> Option<Value> {
+    let m = Mapping::new(doc);
+    let space = m.space();
+    let first = *points.first()?;
+    let last = *points.last()?;
+    let dragged = dist(first, last) > 6.0;
+    let sp = match space {
+        Space::Pitch => "pitch",
+        Space::Screen => "screen",
+    };
+    let shape = match tool {
+        Tool::Select => return None,
+        Tool::Ring => {
+            let center = m.snap(first, space)?;
+            // Dragging sets the radius; a click uses the default (1 m, or 30 px on screen).
+            let radius = if dragged {
+                let edge = m.to_space(last, space)?;
+                dist(center, edge).max(0.3)
+            } else if space == Space::Pitch {
+                1.0
+            } else {
+                30.0
+            };
+            json!({"type": "ellipse", "center": tidy(center, space), "radius": (radius * 100.0).round() / 100.0})
+        }
+        Tool::Arrow(line) => {
+            if !dragged {
+                return None;
+            }
+            let start = m.snap(first, space)?;
+            let end = m.to_space(last, space)?;
+            json!({"type": "arrow", "start": tidy(start, space), "end": tidy(end, space), "line": line})
+        }
+        Tool::Distance => {
+            if !dragged {
+                return None;
+            }
+            json!({"type": "distance", "from": tidy(m.snap(first, space)?, space), "to": tidy(m.snap(last, space)?, space)})
+        }
+        Tool::Zone => {
+            let pts: Option<Vec<Value>> = points.iter().map(|p| m.to_space(*p, space).map(|q| tidy(q, space))).collect();
+            let pts = pts?;
+            if pts.len() < 3 {
+                return None;
+            }
+            json!({"type": "zone", "points": pts})
+        }
+        Tool::Link => {
+            let pts: Option<Vec<Value>> = points.iter().map(|p| m.snap(*p, space).map(|q| tidy(q, space))).collect();
+            let pts = pts?;
+            if pts.len() < 2 {
+                return None;
+            }
+            json!({"type": "link", "points": pts})
+        }
+        Tool::Freehand => {
+            let pts: Option<Vec<Value>> = thin(points, 3.0).iter().map(|p| m.to_space(*p, space).map(|q| tidy(q, space))).collect();
+            let pts = pts?;
+            if pts.len() < 2 {
+                return None;
+            }
+            json!({"type": "freehand", "points": pts})
+        }
+        Tool::Spotlight => {
+            let center = m.to_space(first, space)?;
+            let radius = if dragged { dist(center, m.to_space(last, space)?).max(0.5) } else if space == Space::Pitch { 3.0 } else { 80.0 };
+            json!({"type": "spotlight", "holes": [{"kind": "circle", "center": tidy(center, space), "radius": (radius * 100.0).round() / 100.0}]})
+        }
+        Tool::Label => {
+            // Text comes from the player picker; this only places it.
+            let target = m.snap(first, space)?;
+            json!({"type": "label", "text": "Name", "target": tidy(target, space), "layer": "top"})
+        }
+    };
+    let mut v = shape;
+    v["space"] = json!(sp);
+    Some(json!({ "annotation": v }))
+}
+
+/// Drops samples closer than `min` pixels to the last kept one.
+fn thin(points: &[Px], min: f64) -> Vec<Px> {
+    let mut out: Vec<Px> = Vec::new();
+    for p in points {
+        if out.last().is_none_or(|q| dist(*q, *p) >= min) {
+            out.push(*p);
+        }
+    }
+    if let (Some(l), Some(o)) = (points.last(), out.last())
+        && l != o
+    {
+        out.push(*l);
+    }
+    out
+}
+
+/// A draggable point of a drawing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Handle {
+    /// Point `i` of the drawing's geometry, in the order of [`points`].
+    Point(usize),
+    /// A ring's or circular hole's edge (sets the radius).
+    Radius(usize),
+    /// A label's text position (sets the offset, in pixels).
+    LabelText,
+}
+
+/// The drawing's editable points in its own space.
+pub fn points(a: &Annotation) -> Vec<Px> {
+    match &a.shape {
+        Shape::Arrow(x) => {
+            let mut v = vec![x.start];
+            v.extend(x.controls.iter().copied());
+            v.push(x.end);
+            v
+        }
+        Shape::Ellipse(x) => vec![x.center],
+        Shape::Zone(x) => x.points.clone(),
+        Shape::Link(x) => x.points.clone(),
+        Shape::Distance(x) => vec![x.from, x.to],
+        Shape::Label(x) => vec![x.target],
+        Shape::Spotlight(x) => x
+            .holes
+            .iter()
+            .flat_map(|h| match h {
+                Hole::Circle { center, .. } => vec![*center],
+                Hole::Polygon { points } => points.clone(),
+            })
+            .collect(),
+        Shape::Freehand(x) => x.points.clone(),
+    }
+}
+
+fn set_points(a: &mut Annotation, pts: &[Px]) {
+    let mut it = pts.iter().copied();
+    let mut next = |p: &mut Px| {
+        if let Some(q) = it.next() {
+            *p = q;
+        }
+    };
+    match &mut a.shape {
+        Shape::Arrow(x) => {
+            next(&mut x.start);
+            x.controls.iter_mut().for_each(&mut next);
+            next(&mut x.end);
+        }
+        Shape::Ellipse(x) => next(&mut x.center),
+        Shape::Zone(x) => x.points.iter_mut().for_each(next),
+        Shape::Link(x) => x.points.iter_mut().for_each(next),
+        Shape::Distance(x) => {
+            next(&mut x.from);
+            next(&mut x.to);
+        }
+        Shape::Label(x) => next(&mut x.target),
+        Shape::Spotlight(x) => {
+            for h in &mut x.holes {
+                match h {
+                    Hole::Circle { center, .. } => next(center),
+                    Hole::Polygon { points } => points.iter_mut().for_each(&mut next),
+                }
+            }
+        }
+        Shape::Freehand(x) => x.points.iter_mut().for_each(next),
+    }
+}
+
+/// Handles with their position in frame pixels (where to draw and grab them). Freehand
+/// drawings have no point handles (they move as a whole).
+pub fn handles(a: &Annotation, doc: &Document) -> Vec<(Handle, Px)> {
+    let m = Mapping::new(doc);
+    let mut out = Vec::new();
+    if !matches!(a.shape, Shape::Freehand(_)) {
+        for (i, p) in points(a).into_iter().enumerate() {
+            if let Some(px) = m.to_pixel(p, a.space) {
+                out.push((Handle::Point(i), px));
+            }
+        }
+    }
+    let ring = |center: Px, radius: f64| m.to_pixel([center[0] + radius, center[1]], a.space);
+    match &a.shape {
+        Shape::Ellipse(x) => out.extend(ring(x.center, x.radius).map(|p| (Handle::Radius(0), p))),
+        Shape::Spotlight(x) => {
+            for (i, h) in x.holes.iter().enumerate() {
+                if let Hole::Circle { center, radius } = h {
+                    out.extend(ring(*center, *radius).map(|p| (Handle::Radius(i), p)));
+                }
+            }
+        }
+        Shape::Label(x) => {
+            if let Some(t) = m.to_pixel(x.target, a.space) {
+                out.push((Handle::LabelText, [t[0] + x.offset[0], t[1] + x.offset[1]]));
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// The drawing with `handle` moved to frame pixel `px`.
+pub fn move_handle(a: &Annotation, handle: Handle, px: Px, doc: &Document) -> Option<Annotation> {
+    let m = Mapping::new(doc);
+    let mut out = a.clone();
+    match handle {
+        Handle::Point(i) => {
+            let mut pts = points(a);
+            *pts.get_mut(i)? = m.to_space(px, a.space)?;
+            set_points(&mut out, &pts);
+        }
+        Handle::Radius(i) => {
+            let p = m.to_space(px, a.space)?;
+            match &mut out.shape {
+                Shape::Ellipse(x) => x.radius = dist(x.center, p).max(0.2),
+                Shape::Spotlight(x) => {
+                    if let Some(Hole::Circle { center, radius }) = x.holes.get_mut(i) {
+                        *radius = dist(*center, p).max(0.3);
+                    }
+                }
+                _ => return None,
+            }
+        }
+        Handle::LabelText => {
+            let Shape::Label(x) = &mut out.shape else { return None };
+            let t = m.to_pixel(x.target, a.space)?;
+            x.offset = [(px[0] - t[0]).round(), (px[1] - t[1]).round()];
+        }
+    }
+    Some(out)
+}
+
+/// The drawing dragged as a whole from frame pixel `from` to `to`: in pitch space every point
+/// moves by the same distance on the grass, so the drawing keeps its shape on the pitch.
+pub fn translate(a: &Annotation, from: Px, to: Px, doc: &Document) -> Option<Annotation> {
+    let m = Mapping::new(doc);
+    let (f, t) = (m.to_space(from, a.space)?, m.to_space(to, a.space)?);
+    let d = [t[0] - f[0], t[1] - f[1]];
+    let pts: Vec<Px> = points(a).iter().map(|p| [p[0] + d[0], p[1] + d[1]]).collect();
+    let mut out = a.clone();
+    set_points(&mut out, &pts);
+    Some(out)
+}
+
+/// The JSON merge patch that turns `before` into `after` (only the fields that changed).
+pub fn diff(before: &Annotation, after: &Annotation) -> Value {
+    fn walk(a: &Value, b: &Value) -> Option<Value> {
+        match (a, b) {
+            (Value::Object(x), Value::Object(y)) => {
+                let mut out = serde_json::Map::new();
+                for (k, vb) in y {
+                    match x.get(k) {
+                        Some(va) => {
+                            if let Some(d) = walk(va, vb) {
+                                out.insert(k.clone(), d);
+                            }
+                        }
+                        None => {
+                            out.insert(k.clone(), vb.clone());
+                        }
+                    }
+                }
+                for k in x.keys() {
+                    if !y.contains_key(k) {
+                        out.insert(k.clone(), Value::Null);
+                    }
+                }
+                (!out.is_empty()).then_some(Value::Object(out))
+            }
+            _ => (a != b).then(|| b.clone()),
+        }
+    }
+    let a = serde_json::to_value(before).unwrap_or_default();
+    let b = serde_json::to_value(after).unwrap_or_default();
+    walk(&a, &b).unwrap_or_else(|| json!({}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use football_notes_core::Camera;
+    use football_notes_core::document::Calibration;
+    use football_notes_core::players::Detection;
+    use nalgebra::Vector2;
+
+    fn calibrated() -> Document {
+        let camera = Camera::look_at(Point3::new(-8.0, -62.0, 21.0), Point3::new(-30.0, 2.0, 0.0), 1050.0, Vector2::new(480.0, 270.0));
+        Document { calibration: Some(Calibration { model: "manual".into(), image_size: [960, 540], camera, rms_error: 0.0 }), ..Document::default() }
+    }
+
+    fn px_of(doc: &Document, p: Px) -> Px {
+        Mapping::new(doc).to_pixel(p, Space::Pitch).unwrap()
+    }
+
+    #[test]
+    fn a_drag_makes_a_pitch_arrow_starting_at_a_players_feet() {
+        let mut doc = calibrated();
+        let feet = px_of(&doc, [-30.0, 2.0]);
+        let d: Detection = serde_json::from_value(json!({
+            "id": "p3", "class": "person",
+            "bbox": [feet[0] - 12.0, feet[1] - 60.0, feet[0] + 12.0, feet[1]],
+            "foot": feet, "pitch": [-30.0, 2.0]
+        }))
+        .unwrap();
+        doc.detections.push(d);
+        let end = px_of(&doc, [-20.0, 8.0]);
+        let v = build(Tool::Arrow(LineKind::Dashed), &[[feet[0] + 3.0, feet[1] - 30.0], end], &doc).unwrap();
+        let a = &v["annotation"];
+        assert_eq!(a["type"], "arrow");
+        assert_eq!(a["space"], "pitch");
+        assert_eq!(a["line"], "dashed");
+        assert_eq!(a["start"], json!([-30.0, 2.0]), "snapped to the player's feet");
+        assert_eq!(a["end"], json!([-20.0, 8.0]));
+        // A click is not an arrow.
+        assert!(build(Tool::Arrow(LineKind::Solid), &[end, end], &doc).is_none());
+    }
+
+    #[test]
+    fn rings_zones_and_screen_drawings() {
+        let doc = calibrated();
+        let c = px_of(&doc, [-30.0, 2.0]);
+        let ring = build(Tool::Ring, &[c, c], &doc).unwrap();
+        assert_eq!(ring["annotation"]["radius"], 1.0);
+        let edge = px_of(&doc, [-28.0, 2.0]);
+        let ring = build(Tool::Ring, &[c, edge], &doc).unwrap();
+        assert_eq!(ring["annotation"]["radius"], 2.0);
+        let corners: Vec<Px> = [[-35.0, 0.0], [-25.0, 0.0], [-25.0, 10.0]].iter().map(|p| px_of(&doc, *p)).collect();
+        let zone = build(Tool::Zone, &corners, &doc).unwrap();
+        assert_eq!(zone["annotation"]["points"][2], json!([-25.0, 10.0]));
+        assert!(build(Tool::Zone, &corners[..2], &doc).is_none(), "a zone needs three corners");
+        // Uncalibrated frames draw in pixels.
+        let plain = Document::default();
+        let v = build(Tool::Arrow(LineKind::Solid), &[[10.0, 10.0], [200.0, 50.0]], &plain).unwrap();
+        assert_eq!(v["annotation"]["space"], "screen");
+        assert_eq!(v["annotation"]["end"], json!([200.0, 50.0]));
+    }
+
+    #[test]
+    fn handles_move_and_drawings_translate_on_the_grass() {
+        let doc = calibrated();
+        let a: Annotation = serde_json::from_value(json!({"id": "a1", "type": "arrow", "start": [-30.0, 2.0], "end": [-20.0, 8.0], "controls": [[-25.0, 2.0]]})).unwrap();
+        let hs = handles(&a, &doc);
+        assert_eq!(hs.len(), 3);
+        assert_eq!(hs[0].0, Handle::Point(0));
+        let moved = move_handle(&a, Handle::Point(2), px_of(&doc, [-18.0, 10.0]), &doc).unwrap();
+        let Shape::Arrow(x) = &moved.shape else { panic!() };
+        assert!((x.end[0] + 18.0).abs() < 1e-6 && (x.end[1] - 10.0).abs() < 1e-6, "{:?}", x.end);
+        assert_eq!(x.controls[0], [-25.0, 2.0], "other points stay");
+
+        let t = translate(&a, px_of(&doc, [-30.0, 2.0]), px_of(&doc, [-29.0, 4.0]), &doc).unwrap();
+        let Shape::Arrow(x) = &t.shape else { panic!() };
+        assert!((x.start[0] + 29.0).abs() < 1e-6 && (x.end[1] - 10.0).abs() < 1e-6);
+
+        let patch = diff(&a, &t);
+        assert!(patch.get("style").is_none(), "only geometry changed: {patch}");
+        assert!(patch["start"].is_array() && patch["end"].is_array());
+
+        let ring: Annotation = serde_json::from_value(json!({"type": "ellipse", "center": [-30.0, 2.0]})).unwrap();
+        let r = move_handle(&ring, Handle::Radius(0), px_of(&doc, [-27.5, 2.0]), &doc).unwrap();
+        let Shape::Ellipse(e) = &r.shape else { panic!() };
+        assert!((e.radius - 2.5).abs() < 1e-6);
+    }
+}

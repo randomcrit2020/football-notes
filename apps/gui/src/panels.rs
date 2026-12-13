@@ -1,0 +1,545 @@
+//! The editor's panels: the top bar, the tool column, the inspector and the players list.
+
+use football_notes_core::annotation::{Annotation, Layer, LabelFrame, LineKind, Shape, Space};
+use football_notes_core::players::{Class, Role};
+use rune::{Color, El, ScrollSpec, Tx, col, el, row, text};
+use rune_kit::{Button, Checkbox, Kit, SegmentedControl, Slider, TextInput};
+use serde_json::{Value, json};
+
+use crate::edit::Tool;
+use crate::files;
+use crate::state::{Gui, Mode};
+use crate::theme::*;
+
+pub fn top_bar(g: &Gui, k: &Kit) -> El {
+    let title = match (&g.gallery, g.info.get("project").and_then(Value::as_str)) {
+        (Some(gal), _) => gal["title"].as_str().unwrap_or("Gallery").to_string(),
+        (None, Some(p)) => std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        _ => "football-notes".into(),
+    };
+    let can_undo = g.info.get("can_undo").and_then(Value::as_bool).unwrap_or(false);
+    let can_redo = g.info.get("can_redo").and_then(Value::as_bool).unwrap_or(false);
+    let mut bar = row()
+        .key("top")
+        .h(44.0)
+        .px(10.0)
+        .gap(6.0)
+        .center_y()
+        .fill(panel())
+        .border_sides([0.0, 0.0, 1.0, 0.0], border())
+        .child(Button::new("Open…").on_press(|_: &mut Gui, tx: &mut Tx| files::open_dialog(tx)).help("Open an image, video, project or gallery (Ctrl+O)").build(k).key("open"))
+        .child(Button::new("New gallery…").on_press(|_: &mut Gui, tx: &mut Tx| files::new_gallery_dialog(tx)).build(k).key("new-gallery"))
+        .child(Button::new("Save").disabled(!g.unsaved()).on_press(|g: &mut Gui| files::save(g)).help("Ctrl+S").build(k).key("save"))
+        .child(el().w(8.0))
+        .child(Button::new("Undo").disabled(!can_undo).on_press(|g: &mut Gui| g.exec_quiet("undo", Value::Null)).help("Ctrl+Z").build(k).key("undo"))
+        .child(Button::new("Redo").disabled(!can_redo).on_press(|g: &mut Gui| g.exec_quiet("redo", Value::Null)).help("Ctrl+Y").build(k).key("redo"))
+        .child(el().w(8.0));
+    if g.gallery.is_some() {
+        let i = if g.mode == Mode::Editor { 0 } else { 1 };
+        bar = bar.child(
+            SegmentedControl::new(&["Editor", "Gallery"], Some(i))
+                .on_pick(|g: &mut Gui, i: usize, _: &mut Tx| {
+                    g.mode = if i == 0 { Mode::Editor } else { Mode::Gallery };
+                    if g.mode == Mode::Gallery {
+                        g.request_thumbnails();
+                    }
+                })
+                .build(k)
+                .key("mode"),
+        );
+    }
+    bar.child(el().grow(1.0))
+        .child(text(format!("{title}{}", if g.unsaved() { " •" } else { "" })).font(rune::TextStyle::new(13.0, 600.0)).color(text_color()).key("title"))
+        .child(el().grow(1.0))
+        .child(Button::new("Export…").disabled(!g.has_picture() && g.gallery.is_none()).on_press(|g: &mut Gui, tx: &mut Tx| files::export(g, tx)).build(k).key("export"))
+}
+
+pub fn tools(g: &Gui) -> El {
+    let mut c = col().key("tools").w(118.0).py(8.0).px(6.0).gap(2.0).fill(panel()).border_sides([0.0, 1.0, 0.0, 0.0], border());
+    for t in Tool::ALL {
+        let on = g.tool == t;
+        let disabled = !g.has_picture();
+        c = c.child(
+            row()
+                .key(format!("tool-{}", t.name().to_lowercase()))
+                .role("button")
+                .label(t.name())
+                .h(30.0)
+                .px(8.0)
+                .radius(6.0)
+                .center_y()
+                .justify_between()
+                .fill(if on { Color { a: 0.22, ..accent() } } else { Color::TRANSPARENT })
+                .hover_fill(card_hover())
+                .opacity(if disabled { 0.45 } else { 1.0 })
+                .help(t.hint())
+                .on_press(move |g: &mut Gui| {
+                    g.cancel();
+                    g.tool = t;
+                })
+                .child(text(t.name()).font(rune::TextStyle::new(13.0, if on { 600.0 } else { 400.0 })).color(if on { accent() } else { text_color() }))
+                .child(small(t.key().to_uppercase())),
+        );
+    }
+    c
+}
+
+pub fn status_bar(g: &Gui) -> El {
+    let left = if let Some(e) = &g.error {
+        text(e.clone()).font(rune::TextStyle::new(12.0, 400.0)).color(warn()).truncate()
+    } else if !g.busy.is_empty() {
+        text(format!("Working: {}…", g.busy.join(", ").replace('_', " "))).font(rune::TextStyle::new(12.0, 400.0)).color(accent()).truncate()
+    } else if !g.status.is_empty() {
+        small(g.status.clone()).truncate()
+    } else {
+        small(g.tool.hint()).truncate()
+    };
+    let right = if g.has_picture() {
+        let cal = if g.calibrated() { format!("camera error {} px", g.info["rms_error"]) } else { "not calibrated".into() };
+        format!("{} × {} · {} · {} drawings · zoom {:.0}%", g.picture_size.0, g.picture_size.1, cal, g.doc.annotations.len(), g.zoom * 100.0)
+    } else {
+        String::new()
+    };
+    row().key("status").h(26.0).px(10.0).gap(12.0).center_y().fill(panel()).border_sides([1.0, 0.0, 0.0, 0.0], border()).child(left.grow(1.0).min_w(0.0).shrink()).child(small(right))
+}
+
+/// The right-hand panel: the selected drawing or player, else the frame.
+pub fn inspector(g: &Gui, k: &Kit) -> El {
+    let body: Vec<El> = if g.video.is_some() && g.mode == crate::state::Mode::Editor {
+        vec![crate::video::note(g, k)]
+    } else if let Some(a) = g.selected_annotation() {
+        drawing_inspector(g, a, k)
+    } else if let Some(d) = g.selected_player.as_ref().and_then(|id| g.doc.detection(id)) {
+        player_inspector(g, d, k)
+    } else {
+        frame_inspector(g, k)
+    };
+    col().key("inspector").w(300.0).h_full().min_h(0.0).fill(panel()).border_sides([0.0, 0.0, 0.0, 1.0], border()).child(
+        col().key("inspector-scroll").grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).padding(14.0).children(body),
+    )
+}
+
+
+fn swatches(current: football_notes_core::style::Color, key: &str, apply: fn(&str) -> Value) -> El {
+    let mut r = row().key(key.to_string()).gap(5.0).flex_wrap();
+    for (i, h) in SWATCHES.iter().enumerate() {
+        let c = hex(h);
+        let on = rgba(current) == Color { a: c.a, ..rgba(current) } && (rgba(current).r - c.r).abs() < 0.01 && (rgba(current).g - c.g).abs() < 0.01 && (rgba(current).b - c.b).abs() < 0.01;
+        let value = *h;
+        r = r.child(
+            el().key(format!("{key}-{i}"))
+                .role("button")
+                .label(value)
+                .size(20.0, 20.0)
+                .radius(10.0)
+                .fill(c)
+                .border(if on { 2.0 } else { 1.0 }, if on { accent() } else { border() })
+                .on_press(move |g: &mut Gui| g.patch_selected(apply(value), true)),
+        );
+    }
+    r
+}
+
+fn drawing_inspector(g: &Gui, a: &Annotation, k: &Kit) -> Vec<El> {
+    let kind = a.shape.type_name();
+    let pitch = a.space == Space::Pitch;
+    let mut out = vec![row().key("sel-head").gap(8.0).pb(12.0).center_y().child(text(capitalise(kind)).font(rune::TextStyle::new(15.0, 600.0)).color(text_color()).grow(1.0)).child(small(a.id.clone()))];
+    // Style.
+    let mut style = vec![field("f-color", "Colour", swatches(a.style.color, "color", |h| json!({"style": {"color": h}})))];
+    let (lo, hi, step) = match (&a.shape, pitch) {
+        (Shape::Arrow(_), true) => (0.05, 1.0, 0.01),
+        (_, true) => (0.04, 0.6, 0.01),
+        (_, false) => (1.0, 24.0, 0.5),
+    };
+    if !matches!(a.shape, Shape::Label(_) | Shape::Spotlight(_)) {
+        style.push(field(
+            "f-width",
+            "Width",
+            Slider::new("width", a.style.width as f32)
+                .range(lo..=hi)
+                .step(step)
+                .value_text(if pitch { format!("{:.2} m", a.style.width) } else { format!("{:.1} px", a.style.width) })
+                .on_change(|g: &mut Gui, v: f32, done: bool| g.patch_selected(json!({"style": {"width": (v as f64 * 100.0).round() / 100.0}}), done))
+                .build(k),
+        ));
+    }
+    style.push(field(
+        "f-opacity",
+        "Opacity",
+        Slider::new("opacity", a.style.opacity as f32)
+            .range(0.1..=1.0)
+            .step(0.05)
+            .on_change(|g: &mut Gui, v: f32, done: bool| g.patch_selected(json!({"style": {"opacity": (v as f64 * 100.0).round() / 100.0}}), done))
+            .build(k),
+    ));
+    style.push(
+        Checkbox::new(a.style.shadow)
+            .label("Shadow")
+            .on_toggle(|g: &mut Gui| {
+                let on = g.selected_annotation().is_some_and(|a| a.style.shadow);
+                g.patch_selected(json!({"style": {"shadow": !on}}), true);
+            })
+            .build(k)
+            .key("f-shadow"),
+    );
+    if matches!(a.shape, Shape::Zone(_)) {
+        style.push(field("f-fill", "Fill", swatches(a.style.fill.unwrap_or(a.style.color), "fill", |h| json!({"style": {"fill": format!("{h}55")}}))));
+    }
+    out.push(section("s-style", "Style", style));
+
+    // Shape.
+    let mut shape = Vec::new();
+    match &a.shape {
+        Shape::Arrow(x) => {
+            let i = match x.line {
+                LineKind::Solid => 0,
+                LineKind::Dashed => 1,
+                LineKind::Wavy => 2,
+            };
+            shape.push(field(
+                "f-line",
+                "Line",
+                SegmentedControl::new(&["Pass", "Run", "Dribble"], Some(i))
+                    .on_pick(|g: &mut Gui, i: usize, _: &mut Tx| g.patch_selected(json!({"line": (["solid", "dashed", "wavy"][i])}), true))
+                    .build(k),
+            ));
+            if pitch {
+                shape.push(field(
+                    "f-lift",
+                    "Lift",
+                    Slider::new("lift", x.lift as f32)
+                        .range(0.0..=10.0)
+                        .step(0.5)
+                        .value_text(format!("{:.1} m", x.lift))
+                        .on_change(|g: &mut Gui, v: f32, done: bool| g.patch_selected(json!({"lift": v as f64}), done))
+                        .build(k),
+                ));
+            }
+            shape.push(field(
+                "f-head",
+                "Head",
+                Slider::new("head", x.head.length as f32)
+                    .range(0.0..=8.0)
+                    .step(0.25)
+                    .value_text(if x.head.length == 0.0 { "none".into() } else { format!("{:.2}×", x.head.length) })
+                    .on_change(|g: &mut Gui, v: f32, done: bool| g.patch_selected(json!({"head": {"length": v as f64}}), done))
+                    .build(k),
+            ));
+            shape.push(
+                Button::new(if x.controls.is_empty() { "Add a bend" } else { "Make straight" })
+                    .on_press(|g: &mut Gui| {
+                        let Some(Shape::Arrow(x)) = g.selected_annotation().map(|a| a.shape.clone()) else { return };
+                        let controls = if x.controls.is_empty() { json!([[(x.start[0] + x.end[0]) / 2.0 + (x.end[1] - x.start[1]) * 0.15, (x.start[1] + x.end[1]) / 2.0 - (x.end[0] - x.start[0]) * 0.15]]) } else { json!([]) };
+                        g.patch_selected(json!({"controls": controls}), true);
+                    })
+                    .build(k)
+                    .key("f-bend"),
+            );
+        }
+        Shape::Ellipse(x) => shape.push(field(
+            "f-radius",
+            "Radius",
+            Slider::new("radius", x.radius as f32)
+                .range(if pitch { 0.3..=6.0 } else { 5.0..=200.0 })
+                .step(if pitch { 0.05 } else { 1.0 })
+                .on_change(|g: &mut Gui, v: f32, done: bool| g.patch_selected(json!({"radius": (v as f64 * 100.0).round() / 100.0}), done))
+                .build(k),
+        )),
+        Shape::Label(x) => {
+            shape.push(
+                TextInput::new(&g.label_text)
+                    .placeholder("Text")
+                    .on_edit(|g: &mut Gui| &mut g.label_text)
+                    .on_action(|g: &mut Gui, _: &mut Tx| {
+                        let t = g.label_text.text.clone();
+                        g.patch_selected(json!({"text": t}), true);
+                    })
+                    .build(k)
+                    .key("f-text"),
+            );
+            shape.push(small("Press Enter to apply."));
+            shape.push(field(
+                "f-frame",
+                "Frame",
+                SegmentedControl::new(&["Underline", "Box"], Some(if x.frame == LabelFrame::Underline { 0 } else { 1 }))
+                    .on_pick(|g: &mut Gui, i: usize, _: &mut Tx| g.patch_selected(json!({"frame": (["underline", "box"][i])}), true))
+                    .build(k),
+            ));
+            shape.push(field(
+                "f-size",
+                "Size",
+                Slider::new("font-size", a.style.font.size as f32)
+                    .range(12.0..=64.0)
+                    .step(1.0)
+                    .on_change(|g: &mut Gui, v: f32, done: bool| g.patch_selected(json!({"style": {"font": {"size": v.round() as f64}}}), done))
+                    .build(k),
+            ));
+            let fam = ["Times New Roman", "Georgia", "Arial"];
+            let cur = fam.iter().position(|f| *f == a.style.font.family);
+            shape.push(field(
+                "f-font",
+                "Font",
+                SegmentedControl::new(&["Times", "Georgia", "Arial"], cur)
+                    .on_pick(move |g: &mut Gui, i: usize, _: &mut Tx| g.patch_selected(json!({"style": {"font": {"family": fam[i]}}}), true))
+                    .build(k),
+            ));
+            shape.push(field("f-text-color", "Text", swatches(a.style.text_color, "text-color", |h| json!({"style": {"text_color": h}}))));
+        }
+        _ => {}
+    }
+    if !shape.is_empty() {
+        out.push(section("s-shape", "Shape", shape));
+    }
+
+    // Layer and order.
+    let layer = match a.layer {
+        Layer::UnderPlayers => 0,
+        Layer::OverPlayers => 1,
+        Layer::Top => 2,
+    };
+    out.push(section(
+        "s-layer",
+        "Layer",
+        [
+            SegmentedControl::new(&["Under", "Over", "Top"], Some(layer))
+                .on_pick(|g: &mut Gui, i: usize, _: &mut Tx| g.patch_selected(json!({"layer": (["under_players", "over_players", "top"][i])}), true))
+                .build(k)
+                .key("f-layer"),
+            row()
+                .key("order")
+                .gap(6.0)
+                .child(Button::new("Backward").on_press(|g: &mut Gui| reorder(g, -1)).build(k).key("backward"))
+                .child(Button::new("Forward").on_press(|g: &mut Gui| reorder(g, 1)).build(k).key("forward")),
+        ],
+    ));
+    let mut actions = vec![Button::new("Delete").on_press(delete_selected).help("Delete").build(k).key("delete")];
+    if g.gallery.is_some() {
+        actions.push(
+            Button::new(format!("Use as house {kind} style"))
+                .on_press(|g: &mut Gui| {
+                    let Some(a) = g.selected_annotation() else { return };
+                    let kind = a.shape.type_name().to_string();
+                    let style = serde_json::to_value(&a.style).unwrap_or_default();
+                    g.exec("set_house_style", json!({"styles": {kind: style}}), None);
+                })
+                .help("New drawings of this type in every picture of the gallery start with this style")
+                .build(k)
+                .key("house-style"),
+        );
+    }
+    out.push(section("s-actions", "Actions", actions));
+    out
+}
+
+fn reorder(g: &mut Gui, step: i64) {
+    let Some(id) = g.selected.clone() else { return };
+    let Some(i) = g.doc.annotations.iter().position(|a| a.id == id) else { return };
+    let to = (i as i64 + step).clamp(0, g.doc.annotations.len() as i64 - 1) as usize;
+    if to != i {
+        g.exec_quiet("reorder_annotation", json!({"id": id, "index": to}));
+    }
+}
+
+pub fn delete_selected(g: &mut Gui) {
+    if let Some(id) = g.selected.take() {
+        g.exec_quiet("delete_annotation", json!({"id": id}));
+    }
+}
+
+fn player_inspector(g: &Gui, d: &football_notes_core::players::Detection, k: &Kit) -> Vec<El> {
+    let team = d.team.as_ref().and_then(|t| g.doc.teams.iter().find(|x| &x.id == t));
+    let mut info = vec![row()
+        .key("player-head")
+        .gap(8.0)
+        .center_y()
+        .child(dot(team.and_then(|t| t.kit.first().copied()).map(rgba).unwrap_or(muted()), 12.0))
+        .child(label(format!("Player {}", d.id)).grow(1.0))
+        .child(small(if d.locked { "fixed by hand" } else { "automatic" }))];
+    if let Some(p) = d.pitch {
+        info.push(small(format!("On the pitch at {:.1}, {:.1} m", p[0], p[1])));
+    }
+    let mut teams = Vec::new();
+    for t in &g.doc.teams {
+        let id = t.id.clone();
+        let pid = d.id.clone();
+        let name = if t.name.is_empty() { format!("Team {}", t.id) } else { t.name.clone() };
+        teams.push(
+            Button::new(name)
+                .leading(dot(t.kit.first().copied().map(rgba).unwrap_or(muted()), 10.0))
+                .pressed(d.team.as_deref() == Some(t.id.as_str()) && d.role == Role::Outfield)
+                .on_press(move |g: &mut Gui| g.exec_quiet("assign_player", json!({"id": pid, "team": id, "role": "outfield"})))
+                .build(k)
+                .key(format!("team-{}", t.id)),
+        );
+    }
+    let roles = [("goalkeeper", "Goalkeeper"), ("referee", "Referee"), ("other", "Not a player")];
+    for (role, name) in roles {
+        let pid = d.id.clone();
+        let team = d.team.clone();
+        teams.push(
+            Button::new(name)
+                .on_press(move |g: &mut Gui| g.exec_quiet("assign_player", json!({"id": pid, "role": role, "team": if role == "goalkeeper" { team.clone() } else { None }})))
+                .build(k)
+                .key(format!("role-{role}")),
+        );
+    }
+    let pid = d.id.clone();
+    let quick = vec![
+        Button::new("Ring")
+            .on_press(move |g: &mut Gui| {
+                let Some(d) = g.doc.detection(&pid) else { return };
+                let foot = d.foot;
+                if let Some(args) = crate::edit::build(Tool::Ring, &[foot, foot], &g.doc) {
+                    g.exec("add_annotation", args, Some(Box::new(crate::state::select_new)));
+                }
+            })
+            .build(k)
+            .key("quick-ring"),
+        Button::new("Name…")
+            .on_press(|g: &mut Gui| {
+                let Some(d) = g.selected_player.as_ref().and_then(|id| g.doc.detection(id)) else { return };
+                g.name_dialog = Some(crate::state::NameDialog { target: d.foot, player: Some(d.id.clone()), text: rune::TextEdit::new("") });
+            })
+            .build(k)
+            .key("quick-name"),
+    ];
+    vec![
+        section("s-player", "Player", info),
+        section("s-team", "Team", [col().key("team-buttons").gap(6.0).children(teams)]),
+        section("s-quick", "Draw", [row().key("quick").gap(6.0).children(quick)]),
+    ]
+}
+
+fn frame_inspector(g: &Gui, k: &Kit) -> Vec<El> {
+    if !g.has_picture() {
+        return vec![section("s-start", "Start", [small("Open a frame image, a video, a project or a gallery, or drop one on the window.").wrap()])];
+    }
+    let people = g.doc.detections.iter().filter(|d| d.class == Class::Person).count();
+    let mut frame = vec![
+        Button::new(if g.calibrated() { "Find the camera again" } else { "Find the camera" })
+            .on_press(|g: &mut Gui| g.exec("calibrate", json!({}), None))
+            .build(k)
+            .key("calibrate"),
+        Button::new(if people > 0 { "Find players again" } else { "Find players" })
+            .disabled(!g.calibrated())
+            .on_press(|g: &mut Gui| g.exec("detect_players", json!({}), None))
+            .help("Finds people and the ball, masks them and splits them into teams")
+            .build(k)
+            .key("detect"),
+    ];
+    if !g.calibrated() {
+        frame.push(small("Without the camera, drawings are flat on the screen.").wrap());
+    }
+    let mut out = vec![section("s-frame", "Frame", frame)];
+    if people > 0 {
+        out.push(section("s-players", "Players", players_list(g)));
+    }
+    out
+}
+
+fn players_list(g: &Gui) -> Vec<El> {
+    let mut rows = Vec::new();
+    for t in &g.doc.teams {
+        let n = g.doc.detections.iter().filter(|d| d.team.as_deref() == Some(t.id.as_str())).count();
+        rows.push(row().key(format!("team-sum-{}", t.id)).gap(8.0).center_y().child(dot(t.kit.first().copied().map(rgba).unwrap_or(muted()), 10.0)).child(label(if t.name.is_empty() { format!("Team {}", t.id) } else { t.name.clone() }).grow(1.0)).child(small(n.to_string())));
+    }
+    let mut list = col().key("people").gap(2.0);
+    for d in g.doc.detections.iter().filter(|d| d.class == Class::Person) {
+        let colour = d.team.as_ref().and_then(|t| g.doc.teams.iter().find(|x| &x.id == t)).and_then(|t| t.kit.first().copied()).map(rgba).unwrap_or(muted());
+        let role = match d.role {
+            Role::Goalkeeper => "goalkeeper",
+            Role::Referee => "referee",
+            Role::Other => "other",
+            _ => "",
+        };
+        let id = d.id.clone();
+        list = list.child(
+            row()
+                .key(format!("person-{}", d.id))
+                .role("button")
+                .label(d.id.clone())
+                .h(24.0)
+                .px(6.0)
+                .gap(8.0)
+                .radius(4.0)
+                .center_y()
+                .hover_fill(card_hover())
+                .on_press(move |g: &mut Gui| {
+                    g.select(None);
+                    g.selected_player = Some(id.clone());
+                })
+                .child(dot(colour, 9.0))
+                .child(label(d.id.clone()).w(40.0))
+                .child(small(role).grow(1.0))
+                .child(small(if d.locked { "fixed" } else { "" })),
+        );
+    }
+    rows.push(small("Click a player in the picture or the list to change their team.").wrap());
+    rows.push(list);
+    rows
+}
+
+fn capitalise(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
+    }
+}
+
+/// The dialog the label tool opens: the label's text, with names already used offered.
+pub fn name_dialog(g: &Gui, k: &Kit) -> Option<El> {
+    let d = g.name_dialog.as_ref()?;
+    let mut used: Vec<String> = g.doc.annotations.iter().filter_map(|a| if let Shape::Label(l) = &a.shape { Some(l.text.clone()) } else { None }).collect();
+    used.sort();
+    used.dedup();
+    let mut suggestions = row().key("name-used").gap(6.0).flex_wrap();
+    for (i, n) in used.iter().take(12).enumerate() {
+        let name = n.clone();
+        suggestions = suggestions.child(Button::new(n.clone()).on_press(move |g: &mut Gui| crate::viewport::place_label(g, name.clone())).build(k).key(format!("used-{i}")));
+    }
+    let title = match &d.player {
+        Some(p) => format!("Name player {p}"),
+        None => "Label text".into(),
+    };
+    let card = col()
+        .key("name-card")
+        .w(380.0)
+        .padding(18.0)
+        .gap(10.0)
+        .radius(10.0)
+        .fill(card())
+        .border(1.0, border())
+        .child(label(title))
+        .child(small("For example (10) K. Mbappé. Enter places it."))
+        .child(
+            TextInput::new(&d.text)
+                .placeholder("(10) K. Mbappé")
+                .on_edit(|g: &mut Gui| &mut g.name_dialog.as_mut().expect("dialog open").text)
+                .on_action(|g: &mut Gui, _: &mut Tx| {
+                    let t = g.name_dialog.as_ref().map(|d| d.text.text.clone()).unwrap_or_default();
+                    crate::viewport::place_label(g, t);
+                })
+                .build(k)
+                .key("name-input"),
+        )
+        .children((!used.is_empty()).then_some(suggestions))
+        .child(
+            row()
+                .key("name-actions")
+                .gap(6.0)
+                .justify_end()
+                .child(Button::new("Cancel").on_press(|g: &mut Gui| g.name_dialog = None).build(k).key("name-cancel"))
+                .child(
+                    Button::new("Place")
+                        .on_press(|g: &mut Gui| {
+                            let t = g.name_dialog.as_ref().map(|d| d.text.text.clone()).unwrap_or_default();
+                            crate::viewport::place_label(g, t);
+                        })
+                        .build(k)
+                        .key("name-place"),
+                ),
+        );
+    Some(el().key("name-dialog").absolute(0.0, 0.0).w_full().h_full().center().fill(Color { r: 0.0, g: 0.0, b: 0.0, a: 0.45 }).child(card.modal(true, |g: &mut Gui| g.name_dialog = None)))
+}
+

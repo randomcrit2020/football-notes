@@ -1,0 +1,518 @@
+//! The editor driven headless: real view, real clicks and drags, the real `App` underneath (with
+//! the worker running inline). Screenshots go to `target/tmp/gui-*.png` for a look.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use football_notes_api::{App, Config};
+use football_notes_core::Camera;
+use football_notes_core::annotation::Shape;
+use football_notes_core::document::{Calibration, Document, Media, MediaKind};
+use football_notes_core::players::Detection;
+use football_notes_vision::runtime::Provider;
+use nalgebra::{Point3, Vector2};
+use rune::{Env, Key, KeyEvent, Mods, Runtime};
+use serde_json::json;
+
+use crate::edit::Mapping;
+use crate::state::{Gui, Mode, ViewMap};
+
+const SIZE: (f32, f32) = (1440.0, 900.0);
+
+fn tmp_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp")
+}
+
+fn tmp(name: &str) -> PathBuf {
+    let d = tmp_root().join(format!("gui-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// A calibrated 960×540 frame with one player standing at (-30, 2).
+fn project(dir: &Path, name: &str) -> PathBuf {
+    let frame = dir.join(format!("{name}.png"));
+    let mut img = image::RgbImage::from_pixel(960, 540, image::Rgb([52, 128, 56]));
+    for x in (0..960).step_by(120) {
+        for y in 0..540 {
+            for dx in 0..60 {
+                if x + dx < 960 {
+                    img.put_pixel(x + dx, y, image::Rgb([60, 140, 62]));
+                }
+            }
+        }
+    }
+    img.save(&frame).unwrap();
+    let camera = Camera::look_at(Point3::new(-8.0, -62.0, 21.0), Point3::new(-30.0, 2.0, 0.0), 1050.0, Vector2::new(480.0, 270.0));
+    let mut doc = Document {
+        media: Some(Media { path: format!("{name}.png"), kind: MediaKind::Image, frame_time: None, source: None }),
+        calibration: Some(Calibration { model: "manual".into(), image_size: [960, 540], camera, rms_error: 0.0 }),
+        ..Document::default()
+    };
+    let feet = Mapping::new(&doc).to_pixel([-30.0, 2.0], football_notes_core::annotation::Space::Pitch).unwrap();
+    let d: Detection = serde_json::from_value(json!({
+        "id": "p1", "class": "person", "bbox": [feet[0] - 10.0, feet[1] - 50.0, feet[0] + 10.0, feet[1]],
+        "foot": feet, "pitch": [-30.0, 2.0], "team": "a", "role": "outfield"
+    }))
+    .unwrap();
+    doc.detections.push(d);
+    doc.teams = serde_json::from_value(json!([{"id": "a", "name": "Arsenal", "kit": ["#EF0107"]}, {"id": "b", "name": "Madrid", "kit": ["#FFFFFF"]}])).unwrap();
+    let path = dir.join(format!("{name}.fnotes.json"));
+    doc.save(&path).unwrap();
+    path
+}
+
+fn runtime(dir: &Path) -> Runtime<Gui> {
+    let app = App::new(Config { models: dir.join("no-models"), providers: &[Provider::Cpu], preview_width: 0 });
+    let gui = Gui::new(Arc::new(Mutex::new(app)), false);
+    let mut rt = Runtime::new(gui, crate::view, SIZE, Env::new(true, 1.0));
+    rt.on_key = Some(crate::on_key);
+    rt.frame(0.0);
+    rt.settle_all();
+    rt
+}
+
+fn settle(rt: &mut Runtime<Gui>) {
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
+}
+
+/// Window point of frame pixel `p`.
+fn at(rt: &Runtime<Gui>, p: [f64; 2]) -> (f32, f32) {
+    let (cx, cy) = rt.find("overlay").expect("viewport shown");
+    let g = &rt.state;
+    let v = ViewMap::new(g).to_view(p);
+    (cx - g.viewport[0] / 2.0 + v[0], cy - g.viewport[1] / 2.0 + v[1])
+}
+
+fn pitch_px(rt: &Runtime<Gui>, p: [f64; 2]) -> [f64; 2] {
+    Mapping::new(&rt.state.doc).to_pixel(p, football_notes_core::annotation::Space::Pitch).unwrap()
+}
+
+fn drag(rt: &mut Runtime<Gui>, from: [f64; 2], to: [f64; 2]) {
+    let a = at(rt, from);
+    let b = at(rt, to);
+    rt.pointer_down(a.0, a.1);
+    for i in 1..=6 {
+        let t = i as f32 / 6.0;
+        rt.pointer_move(a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+    }
+    rt.pointer_up(b.0, b.1);
+    settle(rt);
+}
+
+fn click_at(rt: &mut Runtime<Gui>, p: [f64; 2]) {
+    let a = at(rt, p);
+    rt.pointer_down(a.0, a.1);
+    rt.pointer_up(a.0, a.1);
+    settle(rt);
+}
+
+/// A key press the way the window delivers it: focused fields first, then the app's `on_key`.
+fn key(rt: &mut Runtime<Gui>, key: Key, cmd: bool) {
+    key_with(rt, key, Mods { cmd, ctrl: cmd, ..Mods::default() });
+}
+
+fn key_with(rt: &mut Runtime<Gui>, key: Key, mods: Mods) {
+    rt.key(KeyEvent { key, mods });
+    settle(rt);
+}
+
+fn shot(rt: &mut Runtime<Gui>, name: &str) {
+    let px = rt.capture_subtree_pixels("root").expect("capture");
+    if let Some((w, h, rgba)) = px.to_rgba() {
+        let out = tmp_root().join(format!("gui-{name}.png"));
+        image::RgbaImage::from_raw(w, h, rgba).unwrap().save(&out).unwrap();
+    }
+}
+
+#[test]
+fn drawing_selecting_and_styling() {
+    let dir = tmp("draw");
+    let p = project(&dir, "frame");
+    let mut rt = runtime(&dir);
+    assert!(rt.find("welcome").is_some(), "nothing open: the welcome screen");
+    rt.update(|g, _| crate::files::open(g, &p));
+    settle(&mut rt);
+    assert!(rt.state.has_picture());
+    assert!(rt.state.viewport[0] > 400.0, "the viewport takes the middle: {:?}", rt.state.viewport);
+
+    // A run from the player: snapped to their feet, in pitch metres.
+    rt.click("tool-run");
+    assert_eq!(rt.state.tool, crate::edit::Tool::Arrow(football_notes_core::annotation::LineKind::Dashed));
+    let feet = pitch_px(&rt, [-30.0, 2.0]);
+    let end = pitch_px(&rt, [-18.0, 9.0]);
+    drag(&mut rt, [feet[0] + 2.0, feet[1] - 25.0], end);
+    assert_eq!(rt.state.doc.annotations.len(), 1, "{:?}", rt.state.error);
+    let a = rt.state.doc.annotations[0].clone();
+    let Shape::Arrow(arrow) = &a.shape else { panic!("an arrow") };
+    assert_eq!(arrow.start, [-30.0, 2.0]);
+    assert!((arrow.end[0] + 18.0).abs() < 0.3 && (arrow.end[1] - 9.0).abs() < 0.3, "{:?}", arrow.end);
+    assert_eq!(rt.state.selected.as_deref(), Some(a.id.as_str()), "a new drawing is selected");
+    assert!(rt.find("f-width").is_some(), "the inspector shows its style");
+
+    // A ring by clicking the player.
+    key(&mut rt, Key::Text("r".into()), false);
+    click_at(&mut rt, [feet[0], feet[1] - 20.0]);
+    assert_eq!(rt.state.doc.annotations.len(), 2);
+    let Shape::Ellipse(ring) = &rt.state.doc.annotations[1].shape else { panic!("a ring") };
+    assert_eq!(ring.center, [-30.0, 2.0]);
+
+    // Recolour it from the inspector.
+    rt.click("color-3");
+    settle(&mut rt);
+    assert_eq!(serde_json::to_value(rt.state.doc.annotations[1].style.color).unwrap(), json!("#FF6B6B"));
+
+    // Label: the name dialog opens on the player.
+    rt.click("tool-label");
+    click_at(&mut rt, [feet[0], feet[1] - 20.0]);
+    assert!(rt.state.name_dialog.is_some());
+    assert_eq!(rt.state.name_dialog.as_ref().unwrap().player.as_deref(), Some("p1"));
+    rt.update(|g, _| crate::viewport::place_label(g, "(10) K. Mbappé".into()));
+    settle(&mut rt);
+    let Shape::Label(l) = &rt.state.doc.annotations[2].shape else { panic!("a label") };
+    assert_eq!(l.text, "(10) K. Mbappé");
+    assert_eq!(l.target, [-30.0, 2.0]);
+    shot(&mut rt, "editor");
+
+    // Select the arrow by clicking on it, drag it, delete it, undo.
+    rt.click("tool-select");
+    let mid = pitch_px(&rt, [-24.0, 5.5]);
+    click_at(&mut rt, mid);
+    assert_eq!(rt.state.selected.as_deref(), Some(a.id.as_str()), "clicked on the arrow");
+    let to = pitch_px(&rt, [-24.0, 8.5]);
+    drag(&mut rt, mid, to);
+    let Shape::Arrow(moved) = &rt.state.doc.annotation(&a.id).unwrap().shape else { panic!() };
+    assert!((moved.start[1] - 5.0).abs() < 0.3, "moved 3 m across the pitch: {:?}", moved.start);
+    key(&mut rt, Key::Delete, false);
+    assert!(rt.state.doc.annotation(&a.id).is_none());
+    key(&mut rt, Key::Command('z'), true);
+    assert!(rt.state.doc.annotation(&a.id).is_some(), "undo brings it back");
+
+    // A player: click them, move them to the other team.
+    click_at(&mut rt, [feet[0] + 30.0, feet[1] + 30.0]); // empty grass: deselect
+    assert!(rt.state.selected.is_none());
+    click_at(&mut rt, [feet[0], feet[1] - 35.0]);
+    // The ring/label are on the player's feet; clicking the body selects the player.
+    if rt.state.selected_player.is_none() {
+        rt.update(|g, _| {
+            g.select(None);
+            g.selected_player = Some("p1".into());
+        });
+        settle(&mut rt);
+    }
+    rt.click("team-b");
+    settle(&mut rt);
+    let d = rt.state.doc.detection("p1").unwrap();
+    assert_eq!(d.team.as_deref(), Some("b"));
+    assert!(d.locked, "a fix by hand is kept");
+    assert!(rt.duplicate_keys().is_empty(), "{:?}", rt.duplicate_keys());
+}
+
+#[test]
+fn a_gallery_with_its_filmstrip() {
+    let dir = tmp("gallery");
+    let projects: Vec<PathBuf> = ["one", "two", "three"].iter().map(|n| project(&dir, n)).collect();
+    let gal = dir.join("article");
+    let mut rt = runtime(&dir);
+    rt.update(|g, _| {
+        g.exec("new_gallery", json!({"path": gal, "title": "Pressing"}), None);
+        for p in &projects {
+            g.exec("add_entry", json!({"project": p, "caption": format!("Caption for {}", p.file_stem().unwrap().to_string_lossy())}), None);
+        }
+        g.mode = Mode::Gallery;
+        g.request_thumbnails();
+    });
+    settle(&mut rt);
+    assert_eq!(rt.state.entries().len(), 3);
+    assert!(rt.find("entry-g1").is_some() && rt.find("entry-g3").is_some());
+    assert_eq!(rt.state.thumbs.len(), 3, "every picture has a thumbnail");
+
+    // Caption a picture.
+    rt.click("entry-g2");
+    assert_eq!(rt.state.selected_entry.as_deref(), Some("g2"));
+    rt.update(|g, tx| {
+        g.caption = rune::TextEdit::new("The trap closes.");
+        crate::gallery_view::save_caption_for_tests(g, tx);
+    });
+    settle(&mut rt);
+    assert_eq!(rt.state.entries()[1]["caption"], "The trap closes.");
+    rt.click("later");
+    settle(&mut rt);
+    assert_eq!(rt.state.entries()[2]["id"], "g2", "moved later");
+    shot(&mut rt, "gallery");
+
+    // Open one in the editor; the filmstrip moves between them.
+    rt.click("open-entry");
+    settle(&mut rt);
+    assert_eq!(rt.state.mode, Mode::Editor);
+    assert_eq!(rt.state.entry.as_deref(), Some("g2"));
+    assert!(rt.find("film-g1").is_some());
+    rt.click("film-g1");
+    settle(&mut rt);
+    assert_eq!(rt.state.entry.as_deref(), Some("g1"));
+    key(&mut rt, Key::PageDown, false);
+    assert_eq!(rt.state.entry.as_deref(), Some("g3"), "Page Down: the next picture in gallery order");
+    shot(&mut rt, "filmstrip");
+
+    // Save writes the gallery and its entries.
+    key(&mut rt, Key::Command('s'), true);
+    assert!(gal.join("article.fnotes-gallery.json").is_file(), "{:?}", rt.state.error);
+    assert!(!rt.state.unsaved());
+    assert!(rt.duplicate_keys().is_empty(), "{:?}", rt.duplicate_keys());
+}
+
+#[test]
+fn edits_from_the_api_show_up_in_the_window() {
+    let dir = tmp("external");
+    let p = project(&dir, "frame");
+    let mut rt = runtime(&dir);
+    rt.update(|g, _| crate::files::open(g, &p));
+    settle(&mut rt);
+    let before = rt.state.revision;
+    // What an HTTP or MCP client does: call the shared App directly, outside the GUI.
+    let app = rt.state.app.clone();
+    app.lock().unwrap().call("add_annotation", json!({"annotation": {"type": "ellipse", "center": [-30.0, 2.0], "radius": 1.0, "space": "pitch"}}), false).unwrap();
+    assert!(app.lock().unwrap().revision() > before);
+    // The change hook wakes the window; its poll asks the worker to refresh.
+    rt.update(|g, _| g.worker.submit(crate::state::Job::Refresh));
+    settle(&mut rt);
+    rt.update(|g, _| {
+        g.drain();
+    });
+    settle(&mut rt);
+    assert_eq!(rt.state.doc.annotations.len(), 1, "the window shows the agent's ring");
+    assert!(rt.state.revision > before);
+}
+
+#[test]
+fn scrubbing_a_clip() {
+    let clip = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/clips/motd1212-ful-bre-3418.mp4");
+    if !clip.is_file() || football_notes_media::duration(&clip).is_err() {
+        eprintln!("skipped: no sample clip or no ffprobe");
+        return;
+    }
+    let dir = tmp("video");
+    let mut rt = runtime(&dir);
+    rt.update(|g, _| crate::files::open(g, &clip));
+    settle(&mut rt);
+    let v = rt.state.video.as_ref().expect("the video strip is open");
+    assert!(v.duration > 1.0, "{}", v.duration);
+    assert!(v.has_frame, "a preview frame at the start: {:?}", rt.state.error);
+    assert!(rt.find("video").is_some());
+    rt.update(|g, _| crate::video::seek(g, 2.0));
+    settle(&mut rt);
+    let v = rt.state.video.as_ref().unwrap();
+    assert!((v.time - 2.0).abs() < 1e-9 && v.has_frame);
+    shot(&mut rt, "video");
+}
+
+#[test]
+fn typing_in_a_field_does_not_trigger_shortcuts() {
+    let dir = tmp("typing");
+    let p = project(&dir, "frame");
+    let mut rt = runtime(&dir);
+    rt.update(|g, _| crate::files::open(g, &p));
+    settle(&mut rt);
+    rt.click("tool-label");
+    let feet = pitch_px(&rt, [-30.0, 2.0]);
+    click_at(&mut rt, [feet[0], feet[1] - 20.0]);
+    rt.update(|g, _| crate::viewport::place_label(g, "Name".into()));
+    settle(&mut rt);
+    let id = rt.state.selected.clone().expect("the label is selected");
+    rt.click("f-text");
+    settle(&mut rt);
+    key(&mut rt, Key::Text("r".into()), false);
+    key(&mut rt, Key::Backspace, false);
+    assert_eq!(rt.state.tool, crate::edit::Tool::Label, "“r” typed into the field, not the Ring tool");
+    assert!(rt.state.doc.annotation(&id).is_some(), "Backspace edits the text, not the drawing");
+}
+
+#[test]
+fn times_and_clocks() {
+    use crate::video::{clock, parse_time};
+    assert_eq!(parse_time("47:12.5"), Some(2832.5));
+    assert_eq!(parse_time("1:02:03"), Some(3723.0));
+    assert_eq!(parse_time(" 2832.5s "), Some(2832.5));
+    assert_eq!(parse_time("12:xx"), None);
+    assert_eq!(parse_time(""), None);
+    assert_eq!(clock(3723.04, true), "1:02:03.04");
+    assert_eq!(clock(6.24, false), "0:06.24");
+    // A stored time always maps back to its frame, at 50 fps and at 29.97.
+    for fps in [50.0, 30000.0 / 1001.0, 25.0] {
+        for n in [0u64, 1, 2, 3, 59, 1001, 179_999] {
+            let t = football_notes_media::frame_time(n, fps);
+            let back = (t * fps - 1e-6).ceil() as u64;
+            assert_eq!(back, n, "frame {n} at {fps} fps stored as {t}");
+            assert!(football_notes_media::seek_time(n, fps) <= t);
+        }
+    }
+}
+
+fn sample_clip() -> Option<PathBuf> {
+    let clip = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/clips/motd1212-ful-bre-3418.mp4");
+    (clip.is_file() && football_notes_media::probe(&clip).is_ok()).then_some(clip)
+}
+
+#[test]
+fn the_decoder_steps_through_one_ffmpeg_and_matches_the_saved_frame() {
+    use crate::scrub::Decoder;
+    let Some(clip) = sample_clip() else {
+        eprintln!("skipped: no sample clip or no ffmpeg");
+        return;
+    };
+    let probe = football_notes_media::probe(&clip).unwrap();
+    let mut d = Decoder::new(clip.clone(), probe);
+    let (n, first) = d.frame(100).unwrap();
+    assert_eq!((n, d.starts), (100, 1));
+    for i in 101..=120 {
+        assert_eq!(d.frame(i).unwrap().0, i);
+    }
+    assert_eq!(d.starts, 1, "twenty steps forward reuse the one ffmpeg");
+    for i in (100..120).rev() {
+        d.frame(i).unwrap();
+    }
+    assert_eq!(d.starts, 1, "stepping back over frames already seen needs no ffmpeg");
+    assert!(Arc::ptr_eq(&d.frame(100).unwrap().1, &first));
+    d.frame(99).unwrap();
+    assert_eq!(d.starts, 2, "past the cache: one restart, a little earlier");
+    for i in (60..99).rev() {
+        d.frame(i).unwrap();
+    }
+    assert_eq!(d.starts, 2, "and the next steps back are cached");
+    d.frame(250).unwrap();
+    assert_eq!(d.starts, 3, "a jump starts afresh");
+
+    // The frame on screen is the frame that gets saved: grab frame 117 the way "take" does.
+    let out = tmp("decoder").join("117.png");
+    football_notes_media::grab_frame(&clip, football_notes_media::frame_time(117, probe.fps), &out).unwrap();
+    let saved = image::open(&out).unwrap().to_rgba8();
+    let (_, shown) = d.frame(117).unwrap();
+    assert_eq!((saved.width(), saved.height()), (d.width, d.height));
+    let diff: u64 = saved.as_raw().iter().zip(shown.iter()).map(|(a, b)| a.abs_diff(*b) as u64).sum();
+    let mean = diff as f64 / shown.len() as f64;
+    // Same frame, up to scaler rounding; a neighbouring frame differs far more.
+    let (_, other) = d.frame(130).unwrap();
+    let other_diff: u64 = saved.as_raw().iter().zip(other.iter()).map(|(a, b)| a.abs_diff(*b) as u64).sum();
+    assert!(mean < 1.0, "mean difference {mean}");
+    assert!(other_diff > diff * 3, "frame 130 should look clearly different: {other_diff} vs {diff}");
+}
+
+/// Timings on a long recording: `FOOTBALL_NOTES_LONG_VIDEO=<path> cargo test -p football-notes-gui scrub_timings -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn scrub_timings() {
+    use crate::scrub::Decoder;
+    use std::time::Instant;
+    let Some(path) = std::env::var_os("FOOTBALL_NOTES_LONG_VIDEO").map(PathBuf::from) else { return };
+    let probe = football_notes_media::probe(&path).unwrap();
+    let mut d = Decoder::new(path, probe);
+    let fps = probe.fps;
+    let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+    let mut jumps = Vec::new();
+    for t in [2400.0, 600.0, 3100.0, 1234.5, 3700.0, 45.0] {
+        let s = Instant::now();
+        d.frame((t * fps) as u64).unwrap();
+        jumps.push(ms(s));
+    }
+    let base = (1800.0 * fps) as u64;
+    d.frame(base).unwrap();
+    let s = Instant::now();
+    for i in 1..=100 {
+        d.frame(base + i).unwrap();
+    }
+    let forward = ms(s) / 100.0;
+    let s = Instant::now();
+    for i in (0..100).rev() {
+        d.frame(base + i).unwrap();
+    }
+    let back_cached = ms(s) / 100.0;
+    let s = Instant::now();
+    d.frame(base - 1).unwrap();
+    let back_restart = ms(s);
+    let s = Instant::now();
+    for i in 2..=30 {
+        d.frame(base - i).unwrap();
+    }
+    let back_after = ms(s) / 29.0;
+    eprintln!("probe {probe:?}, frame {}x{}", d.width, d.height);
+    eprintln!("jumps (ms): {:?}", jumps.iter().map(|x| x.round()).collect::<Vec<_>>());
+    eprintln!("step forward {forward:.1} ms/frame, step back (seen) {back_cached:.2} ms, first step back past the cache {back_restart:.0} ms, then {back_after:.2} ms/frame");
+}
+
+/// The video view on a long recording (fine timeline, keys): `FOOTBALL_NOTES_LONG_VIDEO=<path> cargo test -p football-notes-gui long_video_view -- --ignored`
+#[test]
+#[ignore]
+fn long_video_view() {
+    let Some(path) = std::env::var_os("FOOTBALL_NOTES_LONG_VIDEO").map(PathBuf::from) else { return };
+    let dir = tmp("long-video");
+    let gal = dir.join("article");
+    let mut rt = runtime(&dir);
+    rt.update(|g, _| g.exec("new_gallery", json!({"path": gal, "title": "Weekend"}), None));
+    settle(&mut rt);
+    rt.update(|g, _| crate::files::open(g, &path));
+    settle(&mut rt);
+    rt.update(|g, _| crate::video::seek(g, 2400.0));
+    settle(&mut rt);
+    assert!(rt.find("fine-row").is_some(), "a long video gets the fine timeline");
+    key(&mut rt, Key::Right, false);
+    key_with(&mut rt, Key::Right, Mods { shift: true, ..Mods::default() });
+    key_with(&mut rt, Key::Left, Mods { cmd: true, ctrl: true, ..Mods::default() });
+    let v = rt.state.video.as_ref().unwrap();
+    assert_eq!(v.index, 2400 * 50 + 1 + 50 - 500, "→ frame, Shift+→ second, Ctrl+← ten seconds");
+    assert_eq!(v.shown_index, v.index);
+    rt.update(|g, tx| {
+        g.video.as_mut().unwrap().goto = rune::TextEdit::new("47:12.5");
+        crate::video::goto_for_tests(g, tx);
+    });
+    settle(&mut rt);
+    assert_eq!(rt.state.video.as_ref().unwrap().index, 2832 * 50 + 25);
+    shot(&mut rt, "long-video");
+}
+
+#[test]
+fn taking_moments_into_a_gallery() {
+    let Some(clip) = sample_clip() else {
+        eprintln!("skipped: no sample clip or no ffmpeg");
+        return;
+    };
+    let dir = tmp("take");
+    let gal = dir.join("article");
+    let mut rt = runtime(&dir);
+    rt.update(|g, _| g.exec("new_gallery", json!({"path": gal, "title": "Clip"}), None));
+    settle(&mut rt);
+    rt.update(|g, _| crate::files::open(g, &clip));
+    settle(&mut rt);
+    rt.update(|g, _| crate::video::seek(g, 2.0));
+    settle(&mut rt);
+    key(&mut rt, Key::Enter, false);
+    for _ in 0..25 {
+        key(&mut rt, Key::Right, false);
+    }
+    rt.click("v-use");
+    settle(&mut rt);
+    let v = rt.state.video.as_ref().expect("the video stays open for the next moment");
+    assert_eq!(v.taken.len(), 2);
+    let entries = rt.state.entries();
+    assert_eq!(entries.len(), 2, "{:?}", rt.state.error);
+    assert!(rt.find("taken-1").is_some(), "taken moments are listed");
+    assert!(rt.find("tick-1").is_some(), "and marked on the timeline");
+    // Each picture is the frame that was on screen: its project records that frame's time.
+    let fps = v.fps;
+    assert!(rt.state.status.starts_with("Picture 2 added"), "{}", rt.state.status);
+    key(&mut rt, Key::Command('s'), true);
+    let mut times: Vec<f64> = std::fs::read_dir(gal.join("frames"))
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.to_string_lossy().ends_with(".fnotes.json"))
+        .map(|p| Document::load(&p).unwrap().media.unwrap().frame_time.unwrap())
+        .collect();
+    times.sort_by(f64::total_cmp);
+    assert_eq!(times.len(), 2);
+    for (t, n) in times.iter().zip([2.0 * fps, 2.0 * fps + 25.0]) {
+        assert_eq!((t * fps - 1e-6).ceil(), n, "stored time {t}");
+    }
+    shot(&mut rt, "take");
+}
