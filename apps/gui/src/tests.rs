@@ -1184,3 +1184,232 @@ fn line_ups_and_naming_players() {
     assert!(rt.find("f-font-name").is_some(), "still open to fix the name");
     shot(&mut rt, "font-list");
 }
+
+// ---------------------------------------------------------------------------------------------
+// README screenshots: `cargo test -p football-notes-gui --release -- --ignored readme_screenshots`
+// writes docs/images/*.png. The editor shot uses the local demo project on a broadcast frame
+// (skipped when it isn't there); the rest use a pitch drawn here, so no footage is needed.
+
+const SHOT_W: u32 = 1600;
+const SHOT_H: u32 = 900;
+
+fn shot_camera() -> Camera {
+    Camera::look_at(Point3::new(-6.0, -58.0, 19.0), Point3::new(-30.0, 4.0, 0.0), 1750.0, Vector2::new(800.0, 450.0))
+}
+
+/// Players on the drawn pitch: (id, pitch position, team).
+const SHOT_PLAYERS: [(&str, [f64; 2], &str); 11] = [
+    ("p1", [-46.5, 0.5], "home"),
+    ("p2", [-38.0, -9.0], "home"),
+    ("p3", [-36.0, 8.0], "home"),
+    ("p4", [-27.0, 1.0], "home"),
+    ("p5", [-21.0, 12.0], "home"),
+    ("p6", [-19.0, -6.0], "home"),
+    ("p7", [-41.0, 3.0], "away"),
+    ("p8", [-33.0, -3.0], "away"),
+    ("p9", [-30.0, 13.0], "away"),
+    ("p10", [-24.0, -12.0], "away"),
+    ("p11", [-15.0, 4.0], "away"),
+];
+
+fn put_disc(img: &mut image::RgbImage, x: f64, y: f64, r: f64, c: [u8; 3], alpha: f64) {
+    let (w, h) = (img.width() as i64, img.height() as i64);
+    for yy in (y - r).floor() as i64..=(y + r).ceil() as i64 {
+        for xx in (x - r).floor() as i64..=(x + r).ceil() as i64 {
+            if xx < 0 || yy < 0 || xx >= w || yy >= h {
+                continue;
+            }
+            let d = ((xx as f64 - x).powi(2) + (yy as f64 - y).powi(2)).sqrt();
+            let a = (r + 0.5 - d).clamp(0.0, 1.0) * alpha;
+            if a <= 0.0 {
+                continue;
+            }
+            let p = img.get_pixel_mut(xx as u32, yy as u32);
+            for i in 0..3 {
+                p[i] = (p[i] as f64 * (1.0 - a) + c[i] as f64 * a).round() as u8;
+            }
+        }
+    }
+}
+
+fn put_rect(img: &mut image::RgbImage, x0: f64, y0: f64, x1: f64, y1: f64, c: [u8; 3]) {
+    for y in y0.max(0.0) as u32..(y1.min(img.height() as f64 - 1.0)) as u32 {
+        for x in x0.max(0.0) as u32..(x1.min(img.width() as f64 - 1.0)) as u32 {
+            img.put_pixel(x, y, image::Rgb(c));
+        }
+    }
+}
+
+/// A project on a drawn pitch: mown stripes, the markings through the camera, eleven simple
+/// players, and the keypoints a pitch model would have found (one of them off).
+fn drawn_pitch(dir: &Path, name: &str) -> PathBuf {
+    use football_notes_core::document::CalPoint;
+    use football_notes_core::pitch;
+    let cam = shot_camera();
+    let mut img = image::RgbImage::new(SHOT_W, SHOT_H);
+    // Grass in stripes along the pitch (5.25 m wide), darker towards the top.
+    for y in 0..SHOT_H {
+        for x in 0..SHOT_W {
+            let w = cam.unproject_to_height(nalgebra::Point2::new(x as f64, y as f64), 0.0);
+            let (base, far) = match w {
+                Some(w) if ((w.x + 52.5) / 5.25).floor() as i64 % 2 == 0 => ([58.0, 142.0, 60.0], y as f64 / SHOT_H as f64),
+                Some(_) => ([50.0, 128.0, 54.0], y as f64 / SHOT_H as f64),
+                None => ([30.0, 60.0, 34.0], 1.0),
+            };
+            let k = 0.8 + 0.2 * far;
+            img.put_pixel(x, y, image::Rgb([(base[0] * k) as u8, (base[1] * k) as u8, (base[2] * k) as u8]));
+        }
+    }
+    for m in pitch::marking_polylines() {
+        for s in m.windows(2) {
+            let Some((a, b)) = cam.project_segment(&s[0], &s[1]) else { continue };
+            let n = ((b - a).norm() * 2.0).ceil().max(1.0) as usize;
+            for i in 0..=n {
+                let p = a + (b - a) * (i as f64 / n as f64);
+                put_disc(&mut img, p.x, p.y, 1.6, [235, 240, 235], 0.9);
+            }
+        }
+    }
+    let mut doc = Document {
+        media: Some(Media { path: format!("{name}.png"), kind: MediaKind::Image, frame_time: None, source: None }),
+        calibration: Some(Calibration::new("pnlcalib", [SHOT_W, SHOT_H], cam, 1.8)),
+        ..Document::default()
+    };
+    for (id, at, team) in SHOT_PLAYERS {
+        let feet = cam.project(&Point3::new(at[0], at[1], 0.0)).unwrap();
+        let head = cam.project(&Point3::new(at[0], at[1], 1.8)).unwrap();
+        let h = feet.y - head.y;
+        let w = h * 0.36;
+        let (shirt, shorts) = if team == "home" { ([108, 171, 221], [240, 240, 240]) } else { ([200, 16, 46], [20, 20, 30]) };
+        put_disc(&mut img, feet.x, feet.y, w * 0.55, [20, 50, 22], 0.35);
+        put_rect(&mut img, feet.x - w * 0.32, feet.y - h * 0.42, feet.x - w * 0.06, feet.y, [225, 190, 160]);
+        put_rect(&mut img, feet.x + w * 0.06, feet.y - h * 0.42, feet.x + w * 0.32, feet.y, [225, 190, 160]);
+        put_rect(&mut img, feet.x - w * 0.36, feet.y - h * 0.55, feet.x + w * 0.36, feet.y - h * 0.38, shorts);
+        put_rect(&mut img, feet.x - w * 0.5, feet.y - h * 0.84, feet.x + w * 0.5, feet.y - h * 0.55, shirt);
+        put_disc(&mut img, feet.x, feet.y - h * 0.91, h * 0.09, [200, 150, 120], 1.0);
+        let d: Detection = serde_json::from_value(json!({
+            "id": id, "class": "person", "bbox": [feet.x - w * 0.55, head.y - 2.0, feet.x + w * 0.55, feet.y],
+            "foot": [feet.x, feet.y], "pitch": at, "team": team, "role": if id == "p1" { "goalkeeper" } else { "outfield" }
+        }))
+        .unwrap();
+        doc.detections.push(d);
+    }
+    img.save(dir.join(format!("{name}.png"))).unwrap();
+    doc.teams = serde_json::from_value(json!([{"id": "home", "name": "Home", "kit": ["#6CABDD"]}, {"id": "away", "name": "Away", "kit": ["#C8102E"]}])).unwrap();
+    let cal = doc.calibration.as_mut().unwrap();
+    for id in 1..=73 {
+        let Some(q) = pitch::keypoint(id).and_then(|w| cam.project(&w)) else { continue };
+        if q.x > 10.0 && q.x < SHOT_W as f64 - 10.0 && q.y > 10.0 && q.y < SHOT_H as f64 - 10.0 && !pitch::GOAL_TOP_KEYPOINTS.contains(&id) {
+            let jitter = ((id * 37) % 7) as f64 * 0.4 - 1.2;
+            cal.points.push(CalPoint { id, image: [q.x + jitter, q.y - jitter], detected: [q.x + jitter, q.y - jitter], used: true });
+        }
+    }
+    if let Some(p) = cal.points.get_mut(3) {
+        p.image[0] += 30.0;
+        p.detected = p.image;
+        p.used = false;
+    }
+    let path = dir.join(format!("{name}.fnotes.json"));
+    doc.save(&path).unwrap();
+    path
+}
+
+fn shot_to(rt: &mut Runtime<Gui>, path: &Path) {
+    settle(rt);
+    let px = rt.capture_subtree_pixels("root").expect("capture");
+    let (w, h, rgba) = px.to_rgba().expect("pixels");
+    let img = image::RgbaImage::from_raw(w, h, rgba).unwrap();
+    if path.extension().is_some_and(|e| e == "jpg") {
+        // Photos (a broadcast frame) as JPEG, to keep the repository small.
+        let rgb = image::DynamicImage::ImageRgba8(img).to_rgb8();
+        let file = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
+        image::codecs::jpeg::JpegEncoder::new_with_quality(file, 88).encode_image(&rgb).unwrap();
+    } else {
+        img.save(path).unwrap();
+    }
+    eprintln!("wrote {}", path.display());
+}
+
+#[test]
+#[ignore]
+fn readme_screenshots() {
+    let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/images");
+    std::fs::create_dir_all(&out).unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+
+    // 1. The editor on a broadcast frame, with the demo project's drawings.
+    let demo = root.join("samples/projects/demo-0520.fnotes.json");
+    if demo.exists() {
+        let dir = tmp("readme-demo");
+        let p = dir.join("demo.fnotes.json");
+        std::fs::copy(&demo, &p).unwrap();
+        let mut rt = runtime(&dir);
+        rt.update(|g, _| crate::files::open(g, &p));
+        settle(&mut rt);
+        shot_to(&mut rt, &out.join("editor.jpg"));
+    } else {
+        eprintln!("no {}: editor.jpg not made", demo.display());
+    }
+
+    // 2. The Camera tool on the drawn pitch: points, a left-out one, a line under the pointer.
+    let dir = tmp("readme-pitch");
+    let p = drawn_pitch(&dir, "pitch");
+    let mut rt = runtime(&dir);
+    rt.update(|g, _| crate::files::open(g, &p));
+    settle(&mut rt);
+    key(&mut rt, Key::Text("c".into()), false);
+    let cam = rt.state.doc.calibration.as_ref().unwrap().camera;
+    let on = cam.project(&Point3::new(-36.0, -6.0, 0.0)).unwrap();
+    let a = at(&rt, [on.x, on.y]);
+    rt.pointer_move(a.0, a.1);
+    shot_to(&mut rt, &out.join("camera.png"));
+
+    // 3. Naming players from a line-up: rings with name labels, the list, a hover tag.
+    key(&mut rt, Key::Text("v".into()), false);
+    rt.click("paste-lineup");
+    settle(&mut rt);
+    rt.click("paste-text");
+    settle(&mut rt);
+    let lineup = "Home: 1 A. Keeper, 3 B. Stone, 5 C. Hart, 6 D. Rhodes, 8 E. Marsh, 10 F. Quinn\nAway: 2 G. Price, 4 H. Lowe, 7 I. Vance, 9 J. Ortega, 11 K. Bell";
+    for c in lineup.chars() {
+        key(&mut rt, if c == '\n' { Key::Enter } else { Key::Text(c.to_string()) }, false);
+    }
+    rt.click("paste-both");
+    settle(&mut rt);
+    let m = rt.state.doc.fixture.clone().expect("a match");
+    let ids: Vec<(String, String)> = SHOT_PLAYERS
+        .iter()
+        .zip(m.teams.iter().find(|t| t.side.id() == "home").unwrap().by_number().into_iter().chain(m.teams.iter().find(|t| t.side.id() == "away").unwrap().by_number()))
+        .map(|((pid, _, _), r)| (pid.to_string(), r.id.clone()))
+        .collect();
+    for (pid, rid) in &ids {
+        rt.update(|g, _| g.exec_quiet("assign_player", json!({"id": pid, "roster_id": rid})));
+    }
+    settle(&mut rt);
+    for pid in ["p5", "p8"] {
+        let d = rt.state.doc.detection(pid).unwrap().clone();
+        let body = [(d.bbox[0] + d.bbox[2]) / 2.0, d.bbox[1] + (d.bbox[3] - d.bbox[1]) * 0.4];
+        menu_pick(&mut rt, body, "ring");
+        rt.update(|g, _| g.exec("label_player", json!({"id": pid}), None));
+        settle(&mut rt);
+    }
+    let run_from = cam.project(&Point3::new(-27.0, 1.0, 0.0)).unwrap();
+    let run_to = cam.project(&Point3::new(-38.0, 9.0, 0.0)).unwrap();
+    rt.update(|g, _| g.tool = crate::edit::Tool::Arrow(football_notes_core::annotation::LineKind::Dashed));
+    drag(&mut rt, [run_from.x, run_from.y], [run_to.x, run_to.y]);
+    rt.update(|g, _| {
+        g.tool = crate::edit::Tool::Select;
+        g.select(None);
+        g.selected_player = None;
+    });
+    settle(&mut rt);
+    let d = rt.state.doc.detection("p3").unwrap().clone();
+    let a = at(&rt, [(d.bbox[0] + d.bbox[2]) / 2.0, d.bbox[1] + (d.bbox[3] - d.bbox[1]) * 0.4]);
+    rt.pointer_move(a.0, a.1);
+    shot_to(&mut rt, &out.join("players.png"));
+
+    // 4. The "?" panel over the same picture.
+    rt.update(|g, _| g.hover_player = None);
+    rt.click("help");
+    shot_to(&mut rt, &out.join("help.png"));
+}
