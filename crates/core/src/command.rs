@@ -51,6 +51,24 @@ pub enum Command {
         role: Option<Role>,
         #[serde(default = "yes")]
         locked: bool,
+        /// Who the detection is: a player id from the match line-ups, or `""` to forget. The
+        /// player's team is set too, and no other detection keeps the same player.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        roster_id: Option<String>,
+    },
+    /// Sets the match (teams, kits, line-ups), or removes it with null. Players no longer in the
+    /// line-ups are forgotten by detections and labels.
+    SetMatch {
+        #[serde(rename = "match")]
+        fixture: Option<crate::fixture::Match>,
+    },
+    /// Sets what player labels say, e.g. `({shirtNumber}) {matchName}` (null: the default), and
+    /// rewrites the labels that name a line-up player, in the same undo step. `default` is used
+    /// when the frame has no template of its own (the gallery's).
+    SetLabelTemplate {
+        template: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default: Option<String>,
     },
     /// Deletes one detected person or the ball.
     DeleteDetection { id: String },
@@ -167,6 +185,34 @@ impl Session {
                 Err(e)
             }
         }
+    }
+
+    /// Applies several changing commands as one undo step: all of them, or (on the first
+    /// error) none.
+    pub fn dispatch_all(&mut self, cmds: Vec<Command>) -> Result<Vec<Response>, CommandError> {
+        let before = self.doc.clone();
+        let mut out = Vec::new();
+        for cmd in cmds {
+            if matches!(cmd, Command::Undo | Command::Redo) || !cmd.mutates() {
+                self.doc = before;
+                return Err(CommandError::Invalid("dispatch_all takes changing commands only".into()));
+            }
+            match self.apply(cmd) {
+                Ok(r) => out.push(r),
+                Err(e) => {
+                    self.doc = before;
+                    return Err(e);
+                }
+            }
+        }
+        if self.doc != before {
+            self.undo.push(before);
+            if self.undo.len() > HISTORY_LIMIT {
+                self.undo.remove(0);
+            }
+            self.redo.clear();
+        }
+        Ok(out)
     }
 
     fn step(&mut self, undo: bool) -> Response {
@@ -339,11 +385,32 @@ impl Session {
                 self.set_teams(teams)?;
                 Ok(Response::Ok)
             }
-            Command::AssignPlayer { id, team, role, locked } => {
+            Command::AssignPlayer { id, team, role, locked, roster_id } => {
                 self.check_team(team.as_deref())?;
+                // A line-up player: their side's team, and only one detection per player.
+                let mut player_team = None;
+                let mut keeper = false;
+                if let Some(r) = roster_id.as_deref().filter(|r| !r.is_empty()) {
+                    let fixture = self.doc.fixture.as_ref().ok_or_else(|| CommandError::Invalid("no match is linked to this frame".into()))?;
+                    let (t, p) = fixture.player(r).ok_or_else(|| CommandError::NotFound(r.to_string()))?;
+                    keeper = p.position == "Goalkeeper";
+                    let side = t.side.id().to_string();
+                    if self.doc.teams.iter().any(|x| x.id == side) {
+                        player_team = Some(side);
+                    }
+                    for other in self.doc.detections.iter_mut().filter(|d| d.id != id && d.roster_id.as_deref() == Some(r)) {
+                        other.roster_id = None;
+                    }
+                }
                 let d = self.doc.detections.iter_mut().find(|d| d.id == id).ok_or_else(|| CommandError::NotFound(id.clone()))?;
+                if let Some(r) = roster_id {
+                    d.roster_id = (!r.is_empty()).then_some(r);
+                }
                 if team.is_some() {
                     d.team = team;
+                } else if player_team.is_some() {
+                    d.team = player_team;
+                    d.role = if keeper { Role::Goalkeeper } else { Role::Outfield };
                 }
                 if let Some(r) = role {
                     d.role = r;
@@ -352,6 +419,37 @@ impl Session {
                     }
                 }
                 d.locked = locked;
+                Ok(Response::Ok)
+            }
+            Command::SetMatch { fixture } => {
+                let known = |id: &str| fixture.as_ref().is_some_and(|m| m.player(id).is_some());
+                for d in &mut self.doc.detections {
+                    if d.roster_id.as_deref().is_some_and(|r| !known(r)) {
+                        d.roster_id = None;
+                    }
+                }
+                for a in &mut self.doc.annotations {
+                    if let crate::annotation::Shape::Label(l) = &mut a.shape
+                        && l.roster_id.as_deref().is_some_and(|r| !known(r))
+                    {
+                        l.roster_id = None;
+                    }
+                }
+                self.doc.fixture = fixture;
+                Ok(Response::Ok)
+            }
+            Command::SetLabelTemplate { template, default } => {
+                self.doc.label_template = template.filter(|t| !t.trim().is_empty());
+                let effective = self.doc.label_template.clone().or(default).unwrap_or_else(|| crate::fixture::DEFAULT_LABEL_TEMPLATE.to_string());
+                if let Some(m) = &self.doc.fixture {
+                    for a in &mut self.doc.annotations {
+                        if let crate::annotation::Shape::Label(l) = &mut a.shape
+                            && let Some((t, p)) = l.roster_id.as_deref().and_then(|r| m.player(r))
+                        {
+                            l.text = crate::fixture::label_text(&effective, t, p);
+                        }
+                    }
+                }
                 Ok(Response::Ok)
             }
             Command::DeleteDetection { id } => {
@@ -494,14 +592,14 @@ mod tests {
         s.dispatch(serde_json::from_value(cmd).unwrap()).unwrap();
         let ids: Vec<&str> = s.doc.detections.iter().map(|d| d.id.as_str()).collect();
         assert_eq!(ids, ["p1", "p2", "ball"]);
-        s.dispatch(Command::AssignPlayer { id: "p2".into(), team: Some("away".into()), role: None, locked: true }).unwrap();
+        s.dispatch(Command::AssignPlayer { id: "p2".into(), team: Some("away".into()), role: None, locked: true, roster_id: None }).unwrap();
         assert_eq!(s.doc.detection("p2").unwrap().team.as_deref(), Some("away"));
         assert!(s.doc.detection("p2").unwrap().locked);
-        assert!(s.dispatch(Command::AssignPlayer { id: "p1".into(), team: Some("nobody".into()), role: None, locked: true }).is_err());
-        s.dispatch(Command::AssignPlayer { id: "p2".into(), team: None, role: Some(Role::Referee), locked: true }).unwrap();
+        assert!(s.dispatch(Command::AssignPlayer { id: "p1".into(), team: Some("nobody".into()), role: None, locked: true, roster_id: None }).is_err());
+        s.dispatch(Command::AssignPlayer { id: "p2".into(), team: None, role: Some(Role::Referee), locked: true, roster_id: None }).unwrap();
         assert_eq!(s.doc.detection("p2").unwrap().team, None);
         // Removing a team clears it from detections.
-        s.dispatch(Command::AssignPlayer { id: "p1".into(), team: Some("home".into()), role: None, locked: false }).unwrap();
+        s.dispatch(Command::AssignPlayer { id: "p1".into(), team: Some("home".into()), role: None, locked: false, roster_id: None }).unwrap();
         s.dispatch(Command::SetTeams { teams: vec![] }).unwrap();
         assert_eq!(s.doc.detection("p1").unwrap().team, None);
         s.dispatch(Command::Undo).unwrap();

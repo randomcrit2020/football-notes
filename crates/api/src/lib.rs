@@ -4,8 +4,10 @@
 pub mod app;
 pub mod catalog;
 mod export;
+pub mod fonts;
 pub mod gallery;
 pub mod http;
+pub mod matches;
 pub mod mcp;
 pub mod players;
 
@@ -34,4 +36,8 @@ Examples:
 - zone: {"type": "zone", "points": [[x, y], ...], "style": {"fill": "#FFE14D55"}}
 Change a drawing with update_annotation {id, patch} (a JSON merge patch, e.g. {"style": {"color": "#FF4040"}}).
 
-Galleries (several screenshots for one article): new_gallery {path, title} -> set_house_style {styles: {"ellipse": {...}, "label": {...}}} so every picture looks alike -> add_entry {image | project | video + time, caption, alt} for each picture (it finds the camera and opens the entry; detect_players: true also finds the players) -> draw on the open entry with the commands above -> open_entry {id} to move to another picture (unsaved work is kept in memory) -> save_gallery -> export_gallery (numbered images, article.md, article.html, contact-sheet.png). gallery_info lists the entries and what each still needs; process_entries calibrates or detects many entries at once; copy_annotations repeats drawings on other entries at the same pitch spot; apply_house_style restyles existing drawings."##;
+Galleries (several screenshots for one article): new_gallery {path, title} -> set_house_style {styles: {"ellipse": {...}, "label": {...}}} so every picture looks alike -> add_entry {image | project | video + time, caption, alt} for each picture (it finds the camera and opens the entry; detect_players: true also finds the players) -> draw on the open entry with the commands above -> open_entry {id} to move to another picture (unsaved work is kept in memory) -> save_gallery -> export_gallery (numbered images, article.md, article.html, contact-sheet.png). gallery_info lists the entries and what each still needs; process_entries calibrates or detects many entries at once; copy_annotations repeats drawings on other entries at the same pitch spot; apply_house_style restyles existing drawings.
+
+Match data and names: load_match {path} with any theanalyst_<matchId>_*.json links the match (teams, kit colours, line-ups) and sorts the players into the teams; or paste a line-up: parse_roster {text} -> check the rows -> set_roster {side: "home"|"away", name, players}. match_info lists each team's players by shirt number with their ids and label text. assign_player {id, roster_id} says who a detection is; label_player {id} then adds a name label written with the label template (default "({shirtNumber}) {matchName}"; set_label_template changes it and rewrites those labels). In a gallery, "scope": "gallery" links the match to every picture, and set_house_style {label_template} sets the gallery's template.
+
+Fonts: name any installed font or Google Fonts family in a style ("font": {"family": "Barlow Condensed"}); a Google Font is downloaded once on first use and cached. render lists fonts_missing when a family could not be found."##;

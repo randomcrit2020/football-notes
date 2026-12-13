@@ -230,7 +230,7 @@ pub fn view(g: &Gui, k: &Kit) -> Option<El> {
         .child(small(format!("/ {}  ·  frame {frame_no}  ·  {:.3} fps", clock(v.duration, long), v.fps)).key("video-length"))
         .child(el().w(12.0))
         .child(small("Go to"))
-        .child(TextInput::new(&v.goto).placeholder("47:12.5").on_edit(|g: &mut Gui| &mut g.video.as_mut().expect("video open").goto).on_action(goto).width(Some(110.0)).build(k).key("video-goto"));
+        .child(TextInput::new(&v.goto).placeholder("47:12.5").on_edit(|g: &mut Gui| &mut g.video.as_mut().expect("video open").goto).on_submit(goto).width(Some(110.0)).build(k).key("video-goto"));
 
     let whole = col()
         .key("whole")

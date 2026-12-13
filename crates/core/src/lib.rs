@@ -10,6 +10,7 @@ pub mod colorspace;
 pub mod command;
 pub mod curve;
 pub mod document;
+pub mod fixture;
 pub mod gallery;
 pub mod homography;
 pub mod lm;

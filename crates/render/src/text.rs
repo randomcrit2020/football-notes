@@ -1,4 +1,4 @@
-//! Fonts and text outlines. System fonts for now (Google Fonts come with match data and labels).
+//! Fonts and text outlines: system fonts plus any font folder (the Google Fonts cache).
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -51,6 +51,32 @@ impl Fonts {
         Ok(())
     }
 
+    /// Every font file in `dir` and its subfolders (a missing folder adds nothing).
+    pub fn load_dir(&mut self, dir: &Path) {
+        if dir.is_dir() {
+            self.db.load_fonts_dir(dir);
+            self.faces.clear();
+        }
+    }
+
+    /// Family names of the faces loaded from files under `dir`.
+    pub fn families_in(&self, dir: &Path) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .db
+            .faces()
+            .filter(|f| matches!(&f.source, fontdb::Source::File(p) | fontdb::Source::SharedFile(p, _) if p.starts_with(dir)))
+            .filter_map(|f| f.families.first().map(|(name, _)| name.clone()))
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// A face of this family is loaded (names compared without case).
+    pub fn has_family(&self, family: &str) -> bool {
+        self.db.faces().any(|f| f.families.iter().any(|(n, _)| n.eq_ignore_ascii_case(family)))
+    }
+
     pub fn has_any(&self) -> bool {
         self.db.faces().next().is_some()
     }
@@ -87,7 +113,13 @@ impl Fonts {
     /// Shapes one line of text at `size` pixels (em size). `None` when no font is available.
     pub fn shape(&mut self, text: &str, font: &Font, size: f64) -> Option<TextShape> {
         let (data, index) = self.face(font)?;
-        let face = rustybuzz::Face::from_slice(&data, index)?;
+        let mut face = rustybuzz::Face::from_slice(&data, index)?;
+        // A variable font (most Google Fonts): set its weight axis to the asked-for weight.
+        let wght = ttf_parser::Tag::from_bytes(b"wght");
+        if let Some(axis) = face.variation_axes().into_iter().find(|a| a.tag == wght) {
+            let value = (font.weight as f32).clamp(axis.min_value, axis.max_value);
+            face.set_variations(&[rustybuzz::Variation { tag: wght, value }]);
+        }
         let scale = size / face.units_per_em() as f64;
         let mut buf = rustybuzz::UnicodeBuffer::new();
         buf.push_str(text);

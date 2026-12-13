@@ -156,9 +156,9 @@ fn entry_panel(g: &Gui, k: &Kit) -> El {
                     &format!("Picture {number}"),
                     [
                         small("Caption"),
-                        TextInput::new(&g.caption).placeholder("What the reader should see").on_edit(|g: &mut Gui| &mut g.caption).on_action(save_caption).build(k).key("caption"),
+                        TextInput::new(&g.caption).placeholder("What the reader should see").on_edit(|g: &mut Gui| &mut g.caption).on_submit(save_caption).build(k).key("caption"),
                         small("Alt text"),
-                        TextInput::new(&g.alt).placeholder("Describe the picture").on_edit(|g: &mut Gui| &mut g.alt).on_action(save_caption).build(k).key("alt"),
+                        TextInput::new(&g.alt).placeholder("Describe the picture").on_edit(|g: &mut Gui| &mut g.alt).on_submit(save_caption).build(k).key("alt"),
                         Button::new("Save caption").on_press(|g: &mut Gui, tx: &mut Tx| save_caption(g, tx)).build(k).key("save-caption"),
                     ],
                 ))

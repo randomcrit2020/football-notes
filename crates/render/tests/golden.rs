@@ -245,6 +245,7 @@ fn player_masks() {
             locked: false,
             margin: None,
             shirt: None,
+            roster_id: None,
         });
         centres.push(((x0 + x1) / 2, (y0 + y1) / 2, x1 + 2));
     }

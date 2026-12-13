@@ -77,6 +77,14 @@ pub fn render(project: &Path, output: &Path, mask: Option<&Path>, auto_mask: boo
     for f in fonts_extra {
         fonts.load_file(f).with_context(|| format!("loading font {}", f.display()))?;
     }
+    // Font families the drawings name: from the cache, or downloaded from Google Fonts.
+    let mut families = std::collections::BTreeSet::new();
+    football_notes_api::fonts::families_in(&serde_json::to_value(&doc.annotations)?, &mut families);
+    let mut problems = std::collections::BTreeMap::new();
+    football_notes_api::fonts::ensure(&mut fonts, &families, &mut Default::default(), &mut problems);
+    for (family, why) in &problems {
+        eprintln!("note: font {family:?} not available ({why}); using a fallback");
+    }
     let out = render_document(&doc, &frame, mask.as_ref(), &mut fonts);
     for s in &out.skipped {
         eprintln!("skipped {}: {}", s.id, s.reason);

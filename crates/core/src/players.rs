@@ -118,6 +118,9 @@ pub struct Detection {
     /// The shirt colour that was measured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shirt: Option<Color>,
+    /// Who this is: a player id from the match line-ups (`Document::fixture`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roster_id: Option<String>,
 }
 
 /// A team (or the referees) and its kit colours, first colour = shirt.

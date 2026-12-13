@@ -9,6 +9,7 @@
 mod edit;
 mod files;
 mod gallery_view;
+mod match_view;
 mod panels;
 mod scrub;
 mod state;
@@ -86,9 +87,10 @@ fn window_title(g: &Gui) -> String {
 }
 
 fn on_key(g: &mut Gui, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if g.name_dialog.is_some() {
+    if g.name_dialog.is_some() || g.paste.is_some() {
         if ev.key == Key::Escape {
             g.name_dialog = None;
+            g.paste = None;
             return true;
         }
         return false;
@@ -189,7 +191,8 @@ fn view(g: &Gui, _cx: &mut Cx<Gui>) -> El {
         .child(panels::top_bar(g, &k))
         .child(body)
         .child(panels::status_bar(g))
-        .children(panels::name_dialog(g, &k));
+        .children(panels::name_dialog(g, &k))
+        .children(match_view::paste_dialog(g, &k));
     rune_kit::root(root, Vec::<El>::new())
 }
 

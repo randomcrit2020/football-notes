@@ -516,3 +516,89 @@ fn taking_moments_into_a_gallery() {
     }
     shot(&mut rt, "take");
 }
+
+#[test]
+fn line_ups_and_naming_players() {
+    let dir = tmp("lineup");
+    let p = project(&dir, "frame");
+    let mut rt = runtime(&dir);
+    rt.update(|g, _| crate::files::open(g, &p));
+    settle(&mut rt);
+    assert!(rt.find("s-match").is_some(), "the frame inspector has a Match section");
+
+    // Paste two line-ups: the dialog reads them as they are typed.
+    rt.click("paste-lineup");
+    settle(&mut rt);
+    assert!(rt.find("paste-dialog").is_some());
+    rt.click("paste-text");
+    settle(&mut rt);
+    for c in "Arsenal: 1 Raya, 7 Saka, 8 Ødegaard (c)\nReal Madrid: 1 Courtois, 10 Mbappé".chars() {
+        let k = if c == '\n' { Key::Enter } else { Key::Text(c.to_string()) };
+        key(&mut rt, k, false);
+    }
+    assert!(rt.state.paste.as_ref().unwrap().text.text.contains("Mbappé"), "{:?}", rt.state.paste.as_ref().unwrap().text.text);
+    assert!(rt.find("paste-row-1-1").is_some(), "Mbappé is read as the second team's second player");
+    shot(&mut rt, "paste-lineup");
+    rt.click("paste-both");
+    settle(&mut rt);
+    assert!(rt.state.paste.is_none());
+    let m = rt.state.doc.fixture.clone().expect("a match");
+    assert_eq!(m.title(), "Arsenal vs Real Madrid");
+    // The frame's teams became home and away, keeping who was on which side.
+    assert_eq!(rt.state.doc.detection("p1").unwrap().team.as_deref(), Some("home"));
+    assert_eq!(rt.state.doc.teams[0].kit[0].to_hex(), "#EF0107");
+
+    // Click the player: "Who is this" lists the home line-up.
+    rt.click("tool-select");
+    let feet = pitch_px(&rt, [-30.0, 2.0]);
+    click_at(&mut rt, [feet[0], feet[1] - 20.0]);
+    assert_eq!(rt.state.selected_player.as_deref(), Some("p1"));
+    assert!(rt.find("roster-home-saka").is_some());
+    assert!(rt.find("roster-away-mbappe").is_none(), "only the player's own team");
+    rt.click("roster-home-saka");
+    settle(&mut rt);
+    assert_eq!(rt.state.doc.detection("p1").unwrap().roster_id.as_deref(), Some("home-saka"));
+    shot(&mut rt, "who-is-this");
+    rt.click("label-player");
+    settle(&mut rt);
+    let Shape::Label(l) = &rt.state.doc.annotations[0].shape else { panic!("a label") };
+    assert_eq!(l.text, "(7) Saka");
+    let r = rt.state.app.lock().unwrap().call("render", json!({"max_width": 0}), false).unwrap().value;
+    assert!(r.get("skipped").is_none(), "the label draws: {r}");
+    shot(&mut rt, "player-labelled");
+
+    // The template field rewrites the labels.
+    rt.update(|g, _| g.select(None));
+    rt.update(|g, _| g.selected_player = None);
+    settle(&mut rt);
+    rt.click("template");
+    settle(&mut rt);
+    key(&mut rt, Key::Command('a'), true);
+    for c in "{matchName} #{shirtNumber}".chars() {
+        key(&mut rt, Key::Text(c.to_string()), false);
+    }
+    key(&mut rt, Key::Enter, false);
+    let Shape::Label(l) = &rt.state.doc.annotations[0].shape else { panic!("a label") };
+    assert_eq!(l.text, "Saka #7", "template {:?}, doc {:?}, status {:?}, error {:?}, focus {:?}", rt.state.template.text, rt.state.doc.label_template, rt.state.status, rt.state.error, rt.find("template"));
+
+    // The label tool on a known player places the label at once.
+    rt.click("tool-label");
+    click_at(&mut rt, [feet[0], feet[1] - 20.0]);
+    assert!(rt.state.name_dialog.is_none());
+    assert_eq!(rt.state.doc.annotations.len(), 2);
+
+    // Unknown player: the name dialog offers the line-up.
+    rt.update(|g, _| g.exec_quiet("assign_player", json!({"id": "p1", "roster_id": ""})));
+    settle(&mut rt);
+    click_at(&mut rt, [feet[0], feet[1] - 20.0]);
+    assert!(rt.state.name_dialog.is_some());
+    assert!(rt.find("lineup-home-raya").is_some());
+    shot(&mut rt, "name-from-lineup");
+    rt.click("lineup-home-raya");
+    settle(&mut rt);
+    assert_eq!(rt.state.doc.detection("p1").unwrap().roster_id.as_deref(), Some("home-raya"));
+    let Shape::Label(l) = &rt.state.doc.annotations[2].shape else { panic!("a label") };
+    assert_eq!(l.text, "Raya #1");
+    // A label's font is any family name.
+    assert!(rt.find("f-font-name").is_some() && rt.find("font-picks").is_some());
+}

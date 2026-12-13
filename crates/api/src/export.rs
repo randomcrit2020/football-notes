@@ -198,7 +198,7 @@ fn contact_sheet(app: &mut App, title: &str, done: &[Exported]) -> Result<RgbaIm
             text_color: Color::rgb(30, 30, 30),
             ..Style::default()
         },
-        shape: Shape::Label(Label { text: s, target: at, offset: [0.0, 0.0], pointer: false, frame: LabelFrame::Box, gap: 0.0, on_grass: false, angle_deg: 0.0, grass_size: 2.4 }),
+        shape: Shape::Label(Label { text: s, target: at, offset: [0.0, 0.0], pointer: false, frame: LabelFrame::Box, gap: 0.0, on_grass: false, angle_deg: 0.0, grass_size: 2.4, roster_id: None }),
     };
     if !title.is_empty() {
         doc.annotations.push(text("title".into(), title.to_string(), [w as f64 / 2.0, HEADER as f64 / 2.0 + 4.0], 26.0, 700));

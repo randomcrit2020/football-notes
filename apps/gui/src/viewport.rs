@@ -241,8 +241,13 @@ fn up(g: &mut Gui, p: edit::Px) {
         }
         Gesture::Draw { tool: Tool::Label, .. } => {
             g.preview.clear();
-            let player = edit::Mapping::new(&g.doc).player_at(p).map(|d| d.id.clone());
-            g.name_dialog = Some(NameDialog { target: p, player, text: rune::TextEdit::new("") });
+            let hit = edit::Mapping::new(&g.doc).player_at(p).map(|d| (d.id.clone(), d.roster_id.is_some()));
+            if let Some((id, true)) = &hit {
+                // Who this is is known: the label says it.
+                g.exec("label_player", json!({"id": id}), Some(Box::new(select_new)));
+                return;
+            }
+            g.name_dialog = Some(NameDialog { target: p, player: hit.map(|h| h.0), text: rune::TextEdit::new("") });
         }
         Gesture::Draw { tool, points } => match edit::build(tool, &points, &g.doc) {
             Some(args) => g.exec("add_annotation", args, Some(Box::new(select_new))),

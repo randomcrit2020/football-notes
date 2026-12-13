@@ -343,6 +343,7 @@ mod tests {
                 locked: false,
                 margin: None,
                 shirt: None,
+                roster_id: None,
             });
         }
         (img, dets)

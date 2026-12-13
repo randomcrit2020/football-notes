@@ -117,6 +117,10 @@ pub enum GalleryCommand {
         theme: Option<String>,
         #[serde(default)]
         teams: Option<Vec<Team>>,
+        /// What player labels say in entries without a template of their own, e.g.
+        /// `({shirtNumber}) {matchName}`; `""` goes back to the default. Rewrites those labels.
+        #[serde(default)]
+        label_template: Option<String>,
     },
     /// Restyles existing drawings with the house style. Empty lists mean every entry and every
     /// drawing type. One undo step per entry.
@@ -260,7 +264,7 @@ impl App {
         self.gallery.as_ref().ok_or_else(not_open)
     }
 
-    fn gal_mut(&mut self) -> Result<&mut GalleryState, ApiError> {
+    pub(crate) fn gal_mut(&mut self) -> Result<&mut GalleryState, ApiError> {
         self.gallery.as_mut().ok_or_else(not_open)
     }
 
@@ -482,7 +486,8 @@ impl App {
                 let image = if self.config.preview_width > 0 { self.preview(None, true).ok() } else { None };
                 Ok(Output { value, image })
             }
-            GalleryCommand::SetHouseStyle { styles, theme, teams } => {
+            GalleryCommand::SetHouseStyle { styles, theme, teams, label_template } => {
+                let template_changed = label_template.is_some();
                 let house = self.gal_mut()?.session.edit(|g| {
                     if let Some(styles) = styles {
                         for (k, v) in styles {
@@ -500,9 +505,23 @@ impl App {
                     if let Some(t) = teams {
                         g.house.teams = t;
                     }
+                    if let Some(t) = label_template {
+                        g.house.label_template = Some(t).filter(|t| !t.trim().is_empty());
+                    }
                     g.house.validate()?;
                     Ok(g.house.clone())
                 })?;
+                if template_changed {
+                    // Rewrite the player labels of entries that follow the gallery's template.
+                    let ids: Vec<String> = self.gal()?.session.gallery.entries.iter().map(|e| e.id.clone()).collect();
+                    let default = house.label_template.clone();
+                    self.for_entries(&ids, |app, _| {
+                        let own = app.session.doc.label_template.clone();
+                        if own.is_none() && app.session.doc.fixture.is_some() {
+                            let _ = app.session.dispatch(Command::SetLabelTemplate { template: None, default: default.clone() });
+                        }
+                    })?;
+                }
                 plain(serde_json::to_value(house).map_err(failed)?)
             }
             GalleryCommand::ApplyHouseStyle { entries, types } => {
@@ -638,6 +657,7 @@ impl App {
             // Inside the gallery folder: relative, so the folder can move. Outside: absolute.
             let media_path = if image_path.starts_with(&dir) { relative_path(&image_path, &frames).unwrap_or(image_path.clone()) } else { image_path.clone() };
             let theme = g.session.gallery.house.theme.clone();
+            let fixture = g.session.gallery.house.fixture.clone();
             let mut doc = Document {
                 media: Some(Media {
                     path: media_path.to_string_lossy().replace('\\', "/"),
@@ -645,6 +665,7 @@ impl App {
                     frame_time: source.as_ref().and(time),
                     source: source.map(|s| s.display().to_string()),
                 }),
+                fixture,
                 ..Document::default()
             };
             if let Some(t) = theme {

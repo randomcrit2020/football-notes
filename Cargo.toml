@@ -25,6 +25,7 @@ football-notes-vision = { path = "crates/vision" }
 football-notes-render = { path = "crates/render" }
 football-notes-api = { path = "crates/api" }
 football-notes-media = { path = "crates/media" }
+football-notes-data = { path = "crates/data" }
 
 anyhow = "1"
 clap = { version = "4.6", features = ["derive"] }

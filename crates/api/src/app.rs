@@ -99,6 +99,59 @@ pub enum AppCommand {
         #[serde(default)]
         height: f64,
     },
+    /// Links a match from TheAnalyst (Opta) files: give any `theanalyst_<matchId>_*.json`, its
+    /// sibling files are found. Sets the teams with their kit colours, sorts the found players
+    /// into them again (fixes by hand stay), and keeps the line-ups for naming players.
+    LoadMatch {
+        path: String,
+        #[serde(default)]
+        scope: crate::matches::Scope,
+    },
+    /// The linked match (the frame's, else the gallery's): teams, kits and line-ups sorted by
+    /// shirt number, each player's label text and the detection they are assigned to.
+    MatchInfo,
+    /// Removes the linked match (teams stay).
+    UnlinkMatch {
+        #[serde(default)]
+        scope: crate::matches::Scope,
+    },
+    /// Reads players from pasted text (numbered lists, "Name (10)", CSV or tab-separated rows,
+    /// "Team (4-3-3): a; b, c … Subs: …"). Changes nothing: check the rows (each may carry a
+    /// `note`), then pass them to `set_roster`.
+    ParseRoster { text: String },
+    /// Sets one side's line-up (from `parse_roster` rows or typed ones), creating a match when
+    /// none is linked. `name`, `code` and `kit` set the team's name, short code and colours.
+    SetRoster {
+        side: football_notes_core::fixture::Side,
+        players: Vec<football_notes_data::roster::Row>,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        code: Option<String>,
+        #[serde(default)]
+        kit: Option<Vec<Color>>,
+        #[serde(default)]
+        scope: crate::matches::Scope,
+    },
+    /// Adds a name label on a detected player: the line-up player assigned to them
+    /// (`assign_player` with `roster_id`) written with the label template, or `text`. The label
+    /// follows template changes. Returns the label's id and text.
+    LabelPlayer {
+        id: String,
+        /// A template for this label only, e.g. `{shirtNumber}. {lastName}`.
+        #[serde(default)]
+        template: Option<String>,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        style: Option<Value>,
+    },
+    /// Downloads a Google Fonts family (e.g. "Barlow Condensed") into the font cache now.
+    /// Not needed before use: naming a family in a style downloads it when first drawn.
+    InstallFont { family: String },
+    /// The Google Fonts families downloaded so far, the cache folder, and families that could
+    /// not be found.
+    ListFonts,
 }
 
 fn yes() -> bool {
@@ -199,7 +252,11 @@ pub struct App {
     pub(crate) gallery: Option<GalleryState>,
     frame: Option<Frame>,
     models: Models,
-    fonts: Option<Fonts>,
+    pub(crate) fonts: Option<Fonts>,
+    /// Font families already looked for (so a missing one is downloaded at most once).
+    font_tried: std::collections::HashSet<String>,
+    /// Families that could not be had, with why.
+    pub(crate) font_problems: std::collections::BTreeMap<String, String>,
     pub config: Config,
     /// Bumped after every call that may have changed the project or gallery.
     revision: u64,
@@ -208,7 +265,7 @@ pub struct App {
 
 impl App {
     pub fn new(config: Config) -> App {
-        App { session: Session::default(), project: None, saved: Some(Document::default()), gallery: None, frame: None, models: Models::default(), fonts: None, config, revision: 0, on_change: None }
+        App { session: Session::default(), project: None, saved: Some(Document::default()), gallery: None, frame: None, models: Models::default(), fonts: None, font_tried: Default::default(), font_problems: Default::default(), config, revision: 0, on_change: None }
     }
 
     pub fn doc(&self) -> &Document {
@@ -270,6 +327,11 @@ impl App {
         result
     }
 
+    /// A command run from inside another one (no revision bump of its own), with a preview.
+    pub(crate) fn call_inner_for(&mut self, name: &str, args: Value) -> Result<Output, ApiError> {
+        self.call_inner(name, args, true)
+    }
+
     fn call_inner(&mut self, name: &str, args: Value, preview: bool) -> Result<Output, ApiError> {
         let tool = catalog::find(name).ok_or_else(|| ApiError::new(ErrorKind::UnknownCommand, format!("no command named {name:?}")))?;
         let mut obj = match args {
@@ -285,6 +347,11 @@ impl App {
             Source::Document => {
                 if name == "add_annotation" {
                     self.apply_house_defaults(&mut obj);
+                }
+                // Labels in a gallery entry fall back to the gallery's template.
+                if name == "set_label_template" && !obj.contains_key("default") && self.current_entry().is_some() {
+                    let house = self.gallery.as_ref().and_then(|g| g.session.gallery.house.label_template.clone());
+                    obj.insert("default".into(), json!(house));
                 }
                 let cmd: Command = serde_json::from_value(Value::Object(obj)).map_err(bad)?;
                 let mutates = cmd.mutates();
@@ -385,6 +452,9 @@ impl App {
                 if !rendered.skipped.is_empty() {
                     value["skipped"] = rendered.skipped.iter().map(|s| json!({"id": s.id, "reason": s.reason})).collect();
                 }
+                if !self.font_problems.is_empty() {
+                    value["fonts_missing"] = json!(self.font_problems);
+                }
                 if let Some(p) = path {
                     let p = absolute(Path::new(&p));
                     rendered.image.save(&p).map_err(|e| failed(format!("writing {}: {e}", p.display())))?;
@@ -421,6 +491,14 @@ impl App {
                     .collect();
                 Ok(Output { value: json!({"points": out, "note": "null: behind the camera"}), image: None })
             }
+            AppCommand::LoadMatch { path, scope } => self.load_match(&path, scope),
+            AppCommand::MatchInfo => self.match_info(),
+            AppCommand::UnlinkMatch { scope } => self.unlink_match(scope),
+            AppCommand::ParseRoster { text } => Ok(Output { value: crate::matches::parse_roster(&text), image: None }),
+            AppCommand::SetRoster { side, players, name, code, kit, scope } => self.set_roster(side, name, code, kit, players, scope),
+            AppCommand::LabelPlayer { id, template, text, style } => self.label_player(&id, template, text, style),
+            AppCommand::InstallFont { family } => self.install_font(&family),
+            AppCommand::ListFonts => self.list_fonts(),
         }
     }
 
@@ -539,9 +617,10 @@ impl App {
 
     fn render_doc(&mut self, doc: Option<&Document>) -> Result<football_notes_render::Rendered, ApiError> {
         self.frame()?;
+        self.ensure_fonts(doc);
         let frame = &self.frame.as_ref().expect("loaded").image;
         let doc = doc.unwrap_or(&self.session.doc);
-        let fonts = self.fonts.get_or_insert_with(Fonts::system);
+        let fonts = self.fonts.get_or_insert_with(crate::fonts::load);
         let mask = occlusion_mask(doc, frame);
         Ok(render_document(doc, frame, mask.as_ref(), fonts))
     }
@@ -557,6 +636,31 @@ impl App {
     }
 
     /// The frame alone, without drawings.
+    pub(crate) fn frame_rgb(&mut self) -> Result<image::RgbImage, ApiError> {
+        Ok(image::DynamicImage::ImageRgba8(self.frame()?.clone()).to_rgb8())
+    }
+
+    /// The fonts drawings use: the system's and the downloaded Google Fonts.
+    pub fn fonts(&mut self) -> &mut Fonts {
+        self.fonts.get_or_insert_with(crate::fonts::load)
+    }
+
+    /// Before drawing `doc`: every font family its drawings (and the house style) name is
+    /// loaded, from the cache or downloaded from Google Fonts.
+    fn ensure_fonts(&mut self, doc: Option<&Document>) {
+        let mut families = std::collections::BTreeSet::new();
+        let anns = serde_json::to_value(&doc.unwrap_or(&self.session.doc).annotations).unwrap_or_default();
+        crate::fonts::families_in(&anns, &mut families);
+        if let Some(g) = &self.gallery {
+            crate::fonts::families_in(&serde_json::to_value(&g.session.gallery.house.styles).unwrap_or_default(), &mut families);
+        }
+        if families.is_empty() {
+            return;
+        }
+        let fonts = self.fonts.get_or_insert_with(crate::fonts::load);
+        crate::fonts::ensure(fonts, &families, &mut self.font_tried, &mut self.font_problems);
+    }
+
     pub fn frame_image(&mut self) -> Result<RgbaImage, ApiError> {
         Ok(self.frame()?.clone())
     }
@@ -564,7 +668,8 @@ impl App {
     /// The drawings flattened to frame pixels, in paint order: for hit-testing and outlines.
     pub fn flattened(&mut self) -> Result<Vec<football_notes_render::prim::Group>, ApiError> {
         let size = self.frame_size()?;
-        let fonts = self.fonts.get_or_insert_with(Fonts::system);
+        self.ensure_fonts(None);
+        let fonts = self.fonts.get_or_insert_with(crate::fonts::load);
         let (mut layers, _) = football_notes_render::flatten::flatten_document(&self.session.doc, size, fonts);
         layers.sort_by_key(|(layer, _)| *layer); // stable: document order within a layer
         Ok(layers.into_iter().map(|(_, g)| g).collect())
@@ -572,7 +677,8 @@ impl App {
 
     /// `doc`'s drawings (screen space, no players) over `base`.
     pub(crate) fn draw_overlay(&mut self, doc: &Document, base: &RgbaImage) -> RgbaImage {
-        let fonts = self.fonts.get_or_insert_with(Fonts::system);
+        self.ensure_fonts(Some(doc));
+        let fonts = self.fonts.get_or_insert_with(crate::fonts::load);
         render_document(doc, base, None, fonts).image
     }
 
@@ -642,6 +748,7 @@ fn with_id_tags(doc: &Document) -> Document {
                 on_grass: false,
                 angle_deg: 0.0,
                 grass_size: 2.4,
+                roster_id: None,
             }),
         });
     }

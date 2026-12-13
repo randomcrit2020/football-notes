@@ -250,7 +250,7 @@ fn drawing_inspector(g: &Gui, a: &Annotation, k: &Kit) -> Vec<El> {
                 TextInput::new(&g.label_text)
                     .placeholder("Text")
                     .on_edit(|g: &mut Gui| &mut g.label_text)
-                    .on_action(|g: &mut Gui, _: &mut Tx| {
+                    .on_submit(|g: &mut Gui, _: &mut Tx| {
                         let t = g.label_text.text.clone();
                         g.patch_selected(json!({"text": t}), true);
                     })
@@ -274,15 +274,27 @@ fn drawing_inspector(g: &Gui, a: &Annotation, k: &Kit) -> Vec<El> {
                     .on_change(|g: &mut Gui, v: f32, done: bool| g.patch_selected(json!({"style": {"font": {"size": v.round() as f64}}}), done))
                     .build(k),
             ));
-            let fam = ["Times New Roman", "Georgia", "Arial"];
-            let cur = fam.iter().position(|f| *f == a.style.font.family);
             shape.push(field(
                 "f-font",
                 "Font",
-                SegmentedControl::new(&["Times", "Georgia", "Arial"], cur)
-                    .on_pick(move |g: &mut Gui, i: usize, _: &mut Tx| g.patch_selected(json!({"style": {"font": {"family": fam[i]}}}), true))
-                    .build(k),
+                TextInput::new(&g.font_family)
+                    .placeholder("Font name")
+                    .on_edit(|g: &mut Gui| &mut g.font_family)
+                    .on_submit(|g: &mut Gui, _: &mut Tx| {
+                        let f = g.font_family.text.trim().to_string();
+                        if !f.is_empty() {
+                            g.patch_selected(json!({"style": {"font": {"family": f}}}), true);
+                        }
+                    })
+                    .build(k)
+                    .key("f-font-name"),
             ));
+            let mut picks = row().key("font-picks").gap(5.0).flex_wrap();
+            for f in ["Barlow Condensed", "Oswald", "Roboto Condensed", "Bebas Neue", "Times New Roman"] {
+                picks = picks.child(Button::new(f).pressed(a.style.font.family == f).on_press(move |g: &mut Gui| g.patch_selected(json!({"style": {"font": {"family": f}}}), true)).build(k).key(format!("font-{}", f.replace(' ', "-").to_lowercase())));
+            }
+            shape.push(picks);
+            shape.push(small("Any installed font or Google Fonts name; Google Fonts download once, on first use.").wrap());
             shape.push(field("f-text-color", "Text", swatches(a.style.text_color, "text-color", |h| json!({"style": {"text_color": h}}))));
         }
         _ => {}
@@ -398,16 +410,21 @@ fn player_inspector(g: &Gui, d: &football_notes_core::players::Detection, k: &Ki
         Button::new("Name…")
             .on_press(|g: &mut Gui| {
                 let Some(d) = g.selected_player.as_ref().and_then(|id| g.doc.detection(id)) else { return };
+                if d.roster_id.is_some() {
+                    let id = d.id.clone();
+                    g.exec("label_player", json!({"id": id}), Some(Box::new(crate::state::select_new)));
+                    return;
+                }
                 g.name_dialog = Some(crate::state::NameDialog { target: d.foot, player: Some(d.id.clone()), text: rune::TextEdit::new("") });
             })
             .build(k)
             .key("quick-name"),
     ];
-    vec![
-        section("s-player", "Player", info),
-        section("s-team", "Team", [col().key("team-buttons").gap(6.0).children(teams)]),
-        section("s-quick", "Draw", [row().key("quick").gap(6.0).children(quick)]),
-    ]
+    let mut out = vec![section("s-player", "Player", info)];
+    out.extend(crate::match_view::roster_section(g, d, k));
+    out.push(section("s-team", "Team", [col().key("team-buttons").gap(6.0).children(teams)]));
+    out.push(section("s-quick", "Draw", [row().key("quick").gap(6.0).children(quick)]));
+    out
 }
 
 fn frame_inspector(g: &Gui, k: &Kit) -> Vec<El> {
@@ -430,7 +447,7 @@ fn frame_inspector(g: &Gui, k: &Kit) -> Vec<El> {
     if !g.calibrated() {
         frame.push(small("Without the camera, drawings are flat on the screen.").wrap());
     }
-    let mut out = vec![section("s-frame", "Frame", frame)];
+    let mut out = vec![section("s-frame", "Frame", frame), crate::match_view::match_section(g, k)];
     if people > 0 {
         out.push(section("s-players", "Players", players_list(g)));
     }
@@ -498,25 +515,44 @@ pub fn name_dialog(g: &Gui, k: &Kit) -> Option<El> {
         let name = n.clone();
         suggestions = suggestions.child(Button::new(n.clone()).on_press(move |g: &mut Gui| crate::viewport::place_label(g, name.clone())).build(k).key(format!("used-{i}")));
     }
+    // With a match, the line-up: a click says who the player is and labels them.
+    let choices = d.player.as_deref().map(|p| crate::match_view::name_choices(g, p)).unwrap_or_default();
+    let mut lineup = row().key("name-lineup").gap(6.0).flex_wrap();
+    for (text, rid) in choices.iter().take(30) {
+        let key = format!("lineup-{rid}");
+        let (rid, pid) = (rid.clone(), d.player.clone().unwrap_or_default());
+        lineup = lineup.child(
+            Button::new(text.clone())
+                .on_press(move |g: &mut Gui| {
+                    g.name_dialog = None;
+                    g.exec_quiet("assign_player", json!({"id": pid, "roster_id": rid}));
+                    g.exec("label_player", json!({"id": pid}), Some(Box::new(crate::state::select_new)));
+                })
+                .build(k)
+                .key(key),
+        );
+    }
     let title = match &d.player {
         Some(p) => format!("Name player {p}"),
         None => "Label text".into(),
     };
     let card = col()
         .key("name-card")
-        .w(380.0)
+        .w(if choices.is_empty() { 380.0 } else { 520.0 })
         .padding(18.0)
         .gap(10.0)
         .radius(10.0)
         .fill(card())
         .border(1.0, border())
         .child(label(title))
-        .child(small("For example (10) K. Mbappé. Enter places it."))
+        .children((!choices.is_empty()).then(|| small("From the line-up:")))
+        .children((!choices.is_empty()).then_some(lineup))
+        .child(small(if choices.is_empty() { "For example (10) K. Mbappé. Enter places it." } else { "Or type the text. Enter places it." }))
         .child(
             TextInput::new(&d.text)
                 .placeholder("(10) K. Mbappé")
                 .on_edit(|g: &mut Gui| &mut g.name_dialog.as_mut().expect("dialog open").text)
-                .on_action(|g: &mut Gui, _: &mut Tx| {
+                .on_submit(|g: &mut Gui, _: &mut Tx| {
                     let t = g.name_dialog.as_ref().map(|d| d.text.text.clone()).unwrap_or_default();
                     crate::viewport::place_label(g, t);
                 })

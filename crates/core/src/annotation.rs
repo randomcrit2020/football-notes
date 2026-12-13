@@ -258,6 +258,9 @@ pub struct Label {
     /// Cap height of text on the grass, metres.
     #[serde(default = "default_grass_size")]
     pub grass_size: f64,
+    /// The line-up player this label names: changing the label template rewrites its text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roster_id: Option<String>,
 }
 
 fn default_grass_size() -> f64 {

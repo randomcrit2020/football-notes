@@ -33,7 +33,7 @@ pub struct Tool {
     pub source: Source,
 }
 
-const READ_ONLY: &[&str] = &["list_annotations", "get_annotation", "list_detections", "get_document", "project_info", "pixel_to_pitch", "pitch_to_pixel", "gallery_info"];
+const READ_ONLY: &[&str] = &["list_annotations", "get_annotation", "list_detections", "get_document", "project_info", "pixel_to_pitch", "pitch_to_pixel", "gallery_info", "match_info", "parse_roster", "list_fonts"];
 
 /// Every command, document commands first.
 pub fn tools() -> &'static [Tool] {
@@ -111,10 +111,11 @@ mod tests {
             "set_occlusion", "list_annotations", "get_annotation", "list_detections", "get_document", "undo", "redo", "update_annotations",
             "new_gallery", "open_gallery", "save_gallery", "gallery_info", "update_gallery", "add_entry", "remove_entry", "move_entry", "set_caption",
             "open_entry", "set_house_style", "apply_house_style", "copy_annotations", "process_entries", "export_gallery", "undo_gallery", "redo_gallery",
+            "load_match", "match_info", "unlink_match", "parse_roster", "set_roster", "label_player", "install_font", "list_fonts", "set_match", "set_label_template",
         ] {
             assert!(names.contains(&want), "{want} is missing");
         }
-        assert_eq!(names.len(), 49,"a new command needs adding to this list: {names:?}");
+        assert_eq!(names.len(), 59,"a new command needs adding to this list: {names:?}");
         for t in tools() {
             assert!(!t.description.is_empty(), "{} has no description", t.name);
             assert!(!t.input_schema.contains_key("command") && !t.input_schema["properties"].as_object().unwrap().contains_key("command"));

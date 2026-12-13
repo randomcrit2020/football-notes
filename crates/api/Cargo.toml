@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 football-notes-core = { workspace = true }
+football-notes-data = { workspace = true }
 football-notes-media = { workspace = true }
 football-notes-render = { workspace = true }
 football-notes-vision = { workspace = true }
@@ -20,6 +21,7 @@ rmcp = { version = "3.13", default-features = false, features = ["base64", "serv
 schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+ureq = { version = "3.6", default-features = false, features = ["native-tls"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-std", "sync", "signal"] }
 
 [dev-dependencies]

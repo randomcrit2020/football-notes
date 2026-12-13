@@ -188,6 +188,15 @@ A gallery is a folder holding all the screenshots of one article: `<folder>.fnot
 
 The export folder (default `export/` inside the gallery) gets `01-<slug>.jpg`, … in gallery order, `article.md` and `article.html` with each picture's alt text and caption, and `contact-sheet.png` for a quick review. Unchanged files are left alone. `add_entry` with `video` and `time` needs `ffmpeg` on PATH.
 
+## Match data, names and fonts
+
+- **TheAnalyst (Opta) files:** load any `theanalyst_<matchId>_*.json` (GUI: Match → Load match file…, API: `load_match`). The other files of the match are found in the same folder; `_match.json` gives the line-ups and `_matchstats.json` the kit colours. The frame's teams become home and away and the found players are sorted into them by shirt colour.
+- **Pasted line-ups:** Match → Paste line-up… reads numbered lists, `Name (10)`, spreadsheet rows and broadcaster text (`Arsenal (4-3-3): Raya; White, Saliba … Subs: …`) as you type, flags rows to check, and sets them for home or away (API: `parse_roster`, then `set_roster`).
+- **Who is who:** click a player and pick their name from their team's line-up; the label tool (T) then writes their name straight away. What labels say comes from the template (Match → Labels say, default `({shirtNumber}) {matchName}`); changing it rewrites every name label. With a gallery open, "For the whole gallery" links the match and template to every picture.
+- **Fonts:** type any font name in a label's Font field. An installed font is used as it is; a Google Fonts family is downloaded once into `%LOCALAPPDATA%\football-notes\fonts` (set `FOOTBALL_NOTES_FONTS` to use another folder) and loaded from there afterwards. Each family keeps its licence file next to it.
+
+The real-data test (`cargo test -p football-notes-api --test matches`) uses the Fulham v Brentford files under `Y:\Notebooks\soccerdata\TheAnalyst_data\EPL\2026` when they are there, and skips otherwise. `cargo test -p football-notes-api -- --ignored` also downloads a Google Font.
+
 ## Desktop editor
 
 ```powershell

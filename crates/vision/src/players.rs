@@ -127,6 +127,7 @@ impl Players {
                     locked: false,
                     margin: None,
                     shirt: None,
+                    roster_id: None,
                 }
             })
             .collect())

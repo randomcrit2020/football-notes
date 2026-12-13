@@ -42,6 +42,12 @@ pub struct HouseStyle {
     /// Teams and kit colours for entries that have none of their own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub teams: Vec<Team>,
+    /// The match for entries that have none of their own; new entries get a copy.
+    #[serde(rename = "match", default, skip_serializing_if = "Option::is_none")]
+    pub fixture: Option<crate::fixture::Match>,
+    /// What player labels say in entries without a template of their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label_template: Option<String>,
 }
 
 impl HouseStyle {

@@ -184,6 +184,11 @@ pub enum Gesture {
     Pan { start: [f32; 2], pan: [f32; 2] },
 }
 
+/// The paste-a-line-up dialog: the text, read live into players.
+pub struct PasteDialog {
+    pub text: TextEdit,
+}
+
 /// The name dialog the label tool opens on a player.
 pub struct NameDialog {
     pub target: Px,
@@ -282,6 +287,13 @@ pub struct Gui {
     pub selected_entry: Option<String>,
     pub video: Option<Video>,
     pub fonts: Option<Fonts>,
+    pub paste: Option<PasteDialog>,
+    /// Match data goes to the whole gallery (when one is open), not just this frame.
+    pub match_for_gallery: bool,
+    pub roster_search: TextEdit,
+    pub template: TextEdit,
+    template_seen: String,
+    pub font_family: TextEdit,
 }
 
 impl Gui {
@@ -320,6 +332,12 @@ impl Gui {
             selected_entry: None,
             video: None,
             fonts: None,
+            paste: None,
+            match_for_gallery: true,
+            roster_search: TextEdit::new(""),
+            template: TextEdit::new(""),
+            template_seen: String::new(),
+            font_family: TextEdit::new(""),
         };
         g.worker.submit(Job::Refresh);
         g.drain();
@@ -467,10 +485,22 @@ impl Gui {
 
     /// Keeps the inspector's label text field in step with the selected label.
     pub fn sync_label_text(&mut self) {
-        if let Some(football_notes_core::annotation::Shape::Label(l)) = self.selected_annotation().map(|a| &a.shape)
-            && self.label_text.text != l.text
+        if let Some(a) = self.selected_annotation()
+            && let football_notes_core::annotation::Shape::Label(l) = &a.shape
         {
-            self.label_text = TextEdit::new(l.text.clone());
+            let family = a.style.font.family.clone();
+            if self.label_text.text != l.text {
+                self.label_text = TextEdit::new(l.text.clone());
+            }
+            if self.font_family.text != family {
+                self.font_family = TextEdit::new(family);
+            }
+        }
+        // The template field follows the template in force when that changes (not while typing).
+        let template = crate::match_view::template_in_force(self);
+        if template != self.template_seen {
+            self.template = TextEdit::new(template.clone());
+            self.template_seen = template;
         }
     }
 
@@ -494,7 +524,12 @@ impl Gui {
     pub fn flatten(&mut self, a: &Annotation) -> Vec<Prim> {
         let size = self.picture_size;
         let cam = football_notes_render::flatten::camera_for(&self.doc, size);
-        let fonts = self.fonts.get_or_insert_with(Fonts::system);
+        let fonts = self.fonts.get_or_insert_with(football_notes_api::fonts::load);
+        // A Google Font the app downloaded (the worker does that when it draws) is in the cache.
+        let family = &a.style.font.family;
+        if matches!(a.shape, football_notes_core::annotation::Shape::Label(_)) && !family.is_empty() && !fonts.has_family(family) {
+            football_notes_api::fonts::load_cached(fonts, family);
+        }
         football_notes_render::flatten::flatten(a, cam.as_ref(), size, fonts).unwrap_or_default()
     }
 
@@ -577,6 +612,9 @@ pub fn select_new(g: &mut Gui, v: &Value) {
 
 /// A short status line for a finished command.
 fn describe(name: &str, v: &Value) -> String {
+    if let Some(s) = crate::match_view::describe(name, v) {
+        return s;
+    }
     match name {
         "calibrate" => format!("Camera found (error {} px)", v["rms_error"]),
         "detect_players" => format!("{} people found, {} unsure", v["people"], v["unsure"].as_array().map_or(0, Vec::len)),

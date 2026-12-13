@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::annotation::Annotation;
 use crate::camera::Camera;
+use crate::fixture::Match;
 use crate::players::{Detection, Occlusion, Team};
 
 pub const FORMAT_VERSION: u32 = 1;
@@ -76,6 +77,13 @@ pub struct Document {
     pub teams: Vec<Team>,
     #[serde(default)]
     pub occlusion: Occlusion,
+    /// The match this frame comes from: teams, kits and line-ups.
+    #[serde(rename = "match", default, skip_serializing_if = "Option::is_none")]
+    pub fixture: Option<Match>,
+    /// What player labels say (see `fixture::label_text`); the gallery's, or
+    /// `({shirtNumber}) {matchName}`, when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label_template: Option<String>,
 }
 
 fn default_theme() -> String {
@@ -94,6 +102,8 @@ impl Default for Document {
             detections: Vec::new(),
             teams: Vec::new(),
             occlusion: Occlusion::default(),
+            fixture: None,
+            label_template: None,
         }
     }
 }

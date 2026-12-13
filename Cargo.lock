@@ -1204,6 +1204,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "football-notes-core",
+ "football-notes-data",
  "football-notes-media",
  "football-notes-render",
  "football-notes-vision",
@@ -1216,6 +1217,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tower",
+ "ureq",
 ]
 
 [[package]]
@@ -1249,6 +1251,13 @@ dependencies = [
 [[package]]
 name = "football-notes-data"
 version = "0.0.1"
+dependencies = [
+ "football-notes-core",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "football-notes-gui"
@@ -1257,6 +1266,7 @@ dependencies = [
  "anyhow",
  "football-notes-api",
  "football-notes-core",
+ "football-notes-data",
  "football-notes-media",
  "football-notes-render",
  "football-notes-vision",

@@ -181,7 +181,7 @@ Rules:
 ### 6.5 Labels and fonts
 
 - Name template is configurable per theme. Default: `({shirtNumber}) {matchName}`.
-- Google Fonts are downloaded once from the google/fonts repository (OFL/Apache) and cached. Rendering uses the same font file.
+- Fonts are named, not installed: a style says `"font": {"family": "Barlow Condensed"}`. An installed font of that name is used; otherwise the family is downloaded once from the google/fonts repository (OFL/Apache/UFL, with its licence file) into the font cache (`%LOCALAPPDATA%\football-notes\fonts`, `~/.cache/football-notes/fonts`, or `FOOTBALL_NOTES_FONTS`) and loaded from there afterwards, also offline. Rendering uses the same font file; variable fonts are set to the asked-for weight.
 - The HTML export loads the same font from Google Fonts. The SVG keeps labels as real text (searchable); converting text to outlines is an option for pixel-perfect output.
 
 ---
@@ -481,6 +481,18 @@ M1, M2 and M3 can be built in parallel once M0 is done.
 - **Tests:** 27 core, 1 media, 5 API unit, 2 gallery integration (an article gallery from synthetic projects; entries grabbed from a generated video, skipped when ffmpeg is missing), plus the earlier suites. Clippy is clean.
 - **Not done:** "Collect files" (copying outside images into the gallery folder), the gallery-level match link (M7), per-entry web bundles (M8), and the GUI gallery view and filmstrip (M6).
 - **M5 is done.**
+
+### M7 results (2026-12-13)
+
+- **Model (`core::fixture`):** `Match` (source, match id, file, description, date, home and away `MatchTeam`s with provider id, name, code, kit, formation, and `RosterPlayer`s with id, number, names, position, side, starter, captain, minutes on/off). A frame's document stores it under `match`, with its own `label_template`; detections and labels carry a `roster_id`. Document commands `set_match` and `set_label_template`; `assign_player` takes `roster_id` (sets the side's team and goalkeeper role, and frees the player from any other detection). Changing the template or the line-up rewrites every label that names a player.
+- **TheAnalyst loader (`data::theanalyst`):** any `theanalyst_<matchId>_<kind>.json` finds its siblings; `_match.json` gives teams, line-ups (starters, substitutes, captain, formation) and substitution minutes, `_matchstats.json` the kit colours. Tested on Fulham v Brentford: on the sample frame the measured white and dark groups become Fulham (home) and Brentford (away) from the kit colours alone; fixes by hand stay.
+- **Roster paste parser (`data::roster`):** numbered lists (`10 Mbappé`, `1. Raya`, `#7 Saka`, `Mbappé (10)`), CSV/TSV with or without a header, broadcaster style (`Arsenal (4-3-3): Raya; White, Saliba (Kiwior 71) … Subs: …` with captain, goalkeeper and came-on marks), several teams in one paste, "first eleven started" when there is no Subs line, and notes for rows to check (no number, duplicate number). Ids are stable across re-pastes (`home-cesar-palacios`).
+- **API (59 commands):** `load_match`, `match_info`, `unlink_match`, `parse_roster`, `set_roster`, `label_player`, `install_font`, `list_fonts`, plus the two document commands. Linking a match is one undo step: teams with kits from the match (or the frame's measured split renamed home/away when the match has no colours), players sorted into them again. Scope `gallery` sets the house match and teams, updates every entry without a match of its own, and new entries get a copy; `set_house_style {label_template}` is the gallery's template. `Session::dispatch_all` makes compound changes one undo step.
+- **Fonts:** a family named in any style is fetched on first draw (§6.5); `render` reports `fonts_missing` when one can't be had and a fallback is used. The CLI renders the same way. Variable fonts get the requested weight (`wght` axis).
+- **GUI:** a Match section (load a TheAnalyst file, paste a line-up into a dialog that reads it live and shows notes, "for the whole gallery", label template, unlink); a "Who is this" list in the player inspector (that team's players by number, search, subs and minutes marked, who is already assigned); the label tool and Name… label a known player at once, and the name dialog offers the line-up; the label font is any family name, with quick picks. Enter in text fields now uses `on_submit` (it was wired to the field's clear button before).
+- **Tests:** data 8, core 29, API catalog/fonts 6 (+1 network), match flows 4 (+1 network: a Google Font by name, downloaded and reused), GUI 12 (line-up paste, picker, labels, template). Clippy is clean.
+- **Not done:** an editable cleanup table (fix rows in the pasted text instead); kit colours for goalkeepers; picking the right kit when the TheAnalyst file has a team's third kit; Opta events (v2).
+- **M7 is done.**
 
 ### M6 results (2026-12-13)
 
