@@ -1,6 +1,6 @@
 # football-notes — design plan
 
-Status: draft, 2026-12-13. Nothing is implemented yet.
+Status: 2026-12-13. M0–M4 are implemented (see the results under §11).
 
 football-notes is a desktop app for marking up football broadcast frames. The drawings follow the pitch's perspective: arrows, player ellipses, zones, lines and labels lie on the grass, and players stand in front of them. Every function can also be called from an API (MCP and HTTP), so agents can produce the same markups.
 
@@ -19,6 +19,7 @@ It is free and open source under AGPL-3.0, and is distributed through GitHub onl
 - **Occlusion.** Each drawing sits either under the players or over them. This is a per-drawing option.
 - **Match data.** Load TheAnalyst/Opta JSON files to get lineups and kit colours. Rosters can also be pasted as text and cleaned up.
 - **Export:** a PNG at source resolution, and an HTML/SVG bundle that draws the markup over the image exactly (for blogs). The HTML version loads Google Fonts.
+- **Gallery** (see §8): many frames worked on together, such as every screenshot of a blog article. Frames are kept in order with captions, share one house style and match data, and export together as numbered images plus a ready-to-paste article snippet.
 - **API-first.** Every GUI action is a command. The same commands are available through MCP (stdio), HTTP and a CLI.
 - **Platforms:** Windows first. The code must stay Linux-compatible, but no Linux binaries are built.
 
@@ -60,8 +61,10 @@ It is free and open source under AGPL-3.0, and is distributed through GitHub onl
 football-notes/
   Cargo.toml                 workspace; every crate has publish = false
   crates/
-    core/      data model, project file, command set, undo/redo, geometry
+    core/      data model, project and gallery files, command set, undo/redo, geometry
                (pitch templates, camera, projection, curves, coordinate systems)
+    api/       the open gallery/project, models and rendering behind one `App::call`;
+               MCP and HTTP servers
     vision/    ort inference: pitch calibration, players, masks, team colours
     render/    tiny-skia compositor, perspective shapes, text, SVG/HTML export
     media/     image loading, video probe/seek/frame grab via ffmpeg
@@ -216,6 +219,37 @@ Rules:
 }
 ```
 
+### Gallery file (`*.fnotes-gallery.json`)
+
+A gallery groups the frames of one piece of work, for example all screenshots of a blog article. Each frame stays an ordinary project file, so everything that works on one frame (the GUI editor, the CLI, the API) still works. The gallery adds the order, captions, a shared house style and gallery-wide export.
+
+```jsonc
+{
+  "version": 1,
+  "title": "How Arsenal pressed Real Madrid",
+  "entries": [
+    { "id": "g1", "project": "frames/01-press-trigger.fnotes.json", "slug": "press-trigger",
+      "caption": "Rice jumps on the pass into Valverde.", "alt": "Arsenal players closing down …" },
+    { "id": "g2", "project": "frames/02-trap.fnotes.json", "slug": "trap", "caption": "…", "alt": "…" }
+  ],
+  "defaults": {                       // house style: what a new drawing in any entry starts with
+    "theme": "classic",
+    "styles": { "ellipse": { "color": "#F2C230", "width": 0.16 },
+                "label":   { "color": "#F2C230", "font": { "family": "Times New Roman", "size": 27, "weight": 400 } },
+                "arrow":   { "width": 0.25 } },
+    "match": { "source": "theanalyst", "match_id": "5b7x…" },      // optional; entries may override
+    "teams": [{ "id": "home", "kit": ["#EF0107"] }, { "id": "away", "kit": ["#FFFFFF"] }]
+  },
+  "export": { "format": "webp", "max_width": 1600, "quality": 90, "dir": "export/" }
+}
+```
+
+- **Layout on disk:** a gallery is a folder. It holds the gallery file, a `frames/` folder with one project per entry, and the export folder. Paths inside are relative, so the folder can be moved or zipped as a whole. Frames added from images or videos outside the folder stay referenced by absolute path (footage is never copied); "Collect files" copies them in when the user wants a self-contained folder.
+- **Adding entries:** images (drag and drop, paste from the clipboard, a file picker), the current frame of an open video (scrub, then "Add to gallery", repeatable to grab many moments from one clip), or existing projects. New entries can be calibrated and get players detected automatically, as a background batch.
+- **House style:** a new drawing takes its type's default style from the gallery. "Apply house style" restyles chosen drawings, or every drawing in every entry, so changing the label font for an article is one action. Teams, kits and the match link set at gallery level fill in entries that don't set their own.
+- **Copy between entries:** drawings are stored in pitch metres, so copying them to another frame of the same match keeps them on the same spot of the pitch (useful for before/after shots). Screen-space drawings copy with their pixel positions scaled.
+- **Undo:** each entry keeps its own undo history; gallery edits (order, captions, adding and removing entries) have a separate one.
+
 ### Exports
 
 - **PNG:** source resolution. The same render is used for MCP previews.
@@ -227,6 +261,12 @@ Rules:
 
   The SVG `viewBox` uses image pixels, so the layers scale with the image. Perspective is already flattened into ordinary shapes, so the browser needs no 3D. A single self-contained HTML file is an option.
 - **Analytics JSON:** drawing and player positions in the chosen provider coordinates.
+- **Gallery export:** one image per entry in gallery order, named `01-press-trigger.webp`, `02-trap.webp`, … (PNG, JPEG or WebP; optional maximum width for the web). It also writes:
+  - `article.md` and `article.html`: one `<figure>` per entry with the image, its alt text and caption, ready to paste into a blog post;
+  - `contact-sheet.png`: all entries on one page with their numbers and captions, for review;
+  - optionally each entry's web bundle (M8).
+
+  Re-exporting overwrites only files that changed, and entries can be exported singly.
 
 ---
 
@@ -235,7 +275,8 @@ Rules:
 - **Commands** (illustrative): `project.open/save`, `media.open`, `media.seek`, `frame.freeze`, `calibration.detect/get/set_pitch_size`, `players.detect/list/assign/set_team`, `teams.set_kit`, `match.load(path)`, `roster.parse_text`, `annotation.add/update/delete/list`, `theme.get/set`, `coords.convert`, `render.preview`, `export.png/web/analytics`, `history.undo/redo`.
 - **MCP (stdio):** `football-notes mcp` runs headless with no window. Every command is a tool, generated from the command schema. Commands that change the image return a PNG preview as MCP image content.
 - **HTTP:** `football-notes serve`, or the GUI with `--api <port>`, exposes the same commands as JSON over HTTP. An agent can then drive the open GUI live.
-- **CLI:** `football-notes render project.fnotes.json -o out.png`, and batch jobs.
+- **Gallery commands:** `new_gallery`, `open_gallery`, `save_gallery`, `gallery_info`, `add_entry` (an image, a project, or a video and time; optional caption and position), `remove_entry`, `move_entry`, `set_caption` (caption, alt text, slug), `open_entry` (makes an entry the current project, so every single-frame command acts on it), `set_house_style`, `apply_house_style`, `copy_annotations` (between entries), `process_entries` (calibrate and/or detect players in many entries), `export_gallery`. An agent can then produce all the screenshots of an article in one session.
+- **CLI:** `football-notes render project.fnotes.json -o out.png`, `football-notes export-gallery article.fnotes-gallery.json`, and batch jobs.
 - MCP crate: `rmcp`. HTTP: `axum` on tokio, in its own thread.
 
 ---
@@ -248,6 +289,11 @@ Rules:
   - Right: inspector (style, layer, space, roll, lift, label template).
   - Bottom: video timeline when a video is open.
   - Panels: Players/Roster and Match.
+- **Gallery view:** a grid of rendered thumbnails in article order.
+  - Drag to reorder. Caption and alt text are edited under each thumbnail.
+  - Badges show entries that need attention: not calibrated, players not detected, unsure team assignments, drawings skipped, unsaved changes.
+  - Double-click opens the entry in the editor. Multi-select allows batch calibrate/detect, apply house style, export selected and delete.
+- **Filmstrip:** while editing an entry of a gallery, a strip of thumbnails along the bottom jumps between entries (also Page Up/Page Down), so a set of screenshots can be marked up one after another without leaving the editor.
 - **Viewport:** a `Pixels` element showing the core's composite (updated with `set_shared`), a `canvas` overlay for live drag previews, and the player cutout layer above the "under players" previews, so occlusion is visible while dragging.
 - **Interaction:** pointer positions map to image pixels (`SurfaceFit::source_point`), then to the pitch through the inverse homography. Hit-testing on drawings happens in core geometry.
 - **Rune risk controls:** pin one revision; keep all GUI code inside `apps/gui`; copy Rune's required `[patch.crates-io]` forks into the workspace; the core never depends on Rune's wgpu.
@@ -263,9 +309,10 @@ Rules:
 | M2 | **Drawing and rendering** | Core annotation model and commands with undo; tiny-skia renderer for every v1 type; perspective arrows with roll and lift; PNG export; golden-image tests. |
 | M3 | **Players** | YOLO26-seg plus SAM 2.1 masks; player cutout layer; kit-colour team assignment with overrides. |
 | M4 | **API** | Command schema; MCP stdio server; HTTP server; CLI render. An agent can rebuild the Mbappé example markup from scratch. |
-| M5 | **GUI** | Full Rune editor on top of M1–M4: tools, inspector, video scrub, player picker. |
-| M6 | **Match data and labels** | TheAnalyst loader (lineups, kits, related files), roster paste parser, label templates, Google Fonts. |
-| M7 | **Web export** | Layered HTML/SVG bundle; Google Fonts; single-file option. |
+| M5 | **Gallery** | Gallery file and folder layout; entries from images, projects and video frames; captions, alt text, order; house style and "apply house style"; copy drawings between entries; batch calibrate/detect; gallery export (numbered images, `article.md`/`article.html`, contact sheet); all of it in the API and CLI. An agent can build a five-screenshot article gallery from a folder of frames and export it. |
+| M6 | **GUI** | Full Rune editor on top of M1–M5: tools, inspector, video scrub, player picker, gallery view and filmstrip. |
+| M7 | **Match data and labels** | TheAnalyst loader (lineups, kits, related files), roster paste parser, label templates, Google Fonts. Gallery-level match link and teams. |
+| M8 | **Web export** | Layered HTML/SVG bundle; Google Fonts; single-file option; per-entry bundles in gallery export. |
 | v2 | **Video and events** | Tracking, follow-player drawings, runs, Opta shot/pass drawing, video export. |
 
 M1, M2 and M3 can be built in parallel once M0 is done.
@@ -333,7 +380,7 @@ M1, M2 and M3 can be built in parallel once M0 is done.
   - `command`: one tagged JSON command enum (add, update by JSON merge patch, replace, delete, reorder, clear, set calibration/media/pitch/theme, list, get, undo, redo). `Session` validates each command, rolls back on error, and keeps up to 200 undo snapshots. This enum becomes the API surface in M4.
   - `curve`: Bézier and polyline paths resampled by arc length, slices, dashes, waves.
 - **Renderer** (`crates/render`):
-  - `flatten`: projects each drawing through the camera into flat 2D primitives (fills, strokes, text, dim). The same primitives will feed the SVG export in M7.
+  - `flatten`: projects each drawing through the camera into flat 2D primitives (fills, strokes, text, dim). The same primitives will feed the SVG export in M8.
   - Arrows: a ribbon of real width in metres; optional taper and tail fade; dashes and waves sized from the shaft width in pitch space; lift as a 4t(1−t) height bump, with the shadow left on the grass.
   - Roll turns the whole arrow, shaft and head together, about its centreline: 0° lies on the grass, 90° stands upright like a banner. An upright head on a flat shaft looked like a sail, so the roll was moved from the head to the arrow.
   - A head pointing away from the camera is foreshortened into a sliver. It is made longer on the grass, up to 2.5×, until it looks at least 0.8 times as long as it is wide.
@@ -348,7 +395,7 @@ M1, M2 and M3 can be built in parallel once M0 is done.
   - `locate <project> x,y …` turns image pixels into pitch metres.
 - **Tests:** 19 core tests, 6 unit tests (geometry and grass key), and 7 golden-image tests on synthetic scenes (`crates/render/tests/golden/`): arrows, shapes, spotlight, under-players with a mask, automatic occlusion, labels, and uncalibrated input. The label test runs only where Segoe UI is installed. `UPDATE_GOLDEN=1` regenerates the images.
 - **Checked by eye:** demo markups on three calibrated sample frames (mci-che-0520, ful-bre-3420, ips-new-2355) follow the pitch perspective.
-- **Not in M2:** model-based player masks (M3), Google Fonts (M6), SVG and HTML export (M7). The `anchor` property comes with player detection.
+- **Not in M2:** model-based player masks (M3), Google Fonts (M7), SVG and HTML export (M8). The `anchor` property comes with player detection.
 - **M2 is done.**
 
 ### M3 results (2026-12-13)
@@ -370,7 +417,7 @@ M1, M2 and M3 can be built in parallel once M0 is done.
   - The shirt colour is the median Lab colour of the mask's torso band (rows 15–55%), leaving out grass and near-black pixels. When the torso holds two very different colours (an overlapping player), the larger cluster wins.
   - **Without kit data:** shirts are grouped bottom-up by CIEDE2000, average linkage, merged until groups differ by more than 16 ΔE. The two largest groups become teams `a` and `b`, with measured kit colours. Everyone else is `Other`: keepers, referees, assistants, staff.
   - The sample measurements back this up: teammates sit 2–14 ΔE apart, referees about 20 from the nearest team, keepers 25 or more.
-  - **With kit data** (`set_teams`; filled from TheAnalyst in M6): nearest kit colour, refitted to the frame over three rounds. Goalkeeper kits are matched separately. Anyone further than 20 ΔE from every kit is `Other`.
+  - **With kit data** (`set_teams`; filled from TheAnalyst in M7): nearest kit colour, refitted to the frame over three rounds. Goalkeeper kits are matched separately. Anyone further than 20 ΔE from every kit is `Other`.
   - `assign_player` fixes a team or role by hand and locks it. A locked detection survives a new `detect` run when it overlaps a new box (IoU > 0.5), and it decides which group gets its team id.
   - `margin` records how clearly a shirt matched.
 - **Core:**
@@ -385,7 +432,7 @@ M1, M2 and M3 can be built in parallel once M0 is done.
   - In the demo, the dashed run goes behind Chelsea's #34, and the green-shirted keeper stands in front of the shaded box.
   - Remaining mistakes: players overlapping in a defensive wall can get mixed masks and land in `Other`. Fix those with `assign_player`.
 - **Tests:** 24 core, 10 vision, 6 render unit tests, and 8 golden images. The new golden is `player_masks`: a green-kit keeper, and a loose mask with no halo.
-- **Not done:** a tiled second pass for small balls. Goalkeepers are only named `Goalkeeper` when kit data has goalkeeper colours (M6); until then they are `Other`.
+- **Not done:** a tiled second pass for small balls. Goalkeepers are only named `Goalkeeper` when kit data has goalkeeper colours (M7); until then they are `Other`.
 - **M3 is done.**
 
 ### M4 results (2026-12-13)
@@ -414,7 +461,7 @@ M1, M2 and M3 can be built in parallel once M0 is done.
   - Shirts are sampled from the chest (the middle half of each torso row), not the arms.
   - Grass-hued pixels much brighter than the grass count as shirt, not grass. Lime referee kits were being keyed out, which put referees into a team.
 - **Tests:** 24 core, 10 vision, 6 render unit, 8 golden, 2 API unit, 2 HTTP integration, 1 MCP end-to-end. Clippy is clean.
-- **Not done:** provider coordinate systems (Opta, StatsBomb, …) need verified marking tables and come with match data in M6.
+- **Not done:** provider coordinate systems (Opta, StatsBomb, …) need verified marking tables and come with match data in M7.
 - **M4 is done.**
 
 ---
