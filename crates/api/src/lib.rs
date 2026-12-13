@@ -1,0 +1,33 @@
+//! The app's command surface: the open project, models and rendering behind one `call`, served
+//! over MCP (stdio and streamable HTTP) and a JSON HTTP API.
+
+pub mod app;
+pub mod catalog;
+pub mod http;
+pub mod mcp;
+pub mod players;
+
+use std::sync::{Arc, Mutex};
+
+pub use app::{ApiError, App, Config, ErrorKind, Image, Output};
+
+/// The app shared between server tasks. Commands run one at a time.
+pub type Shared = Arc<Mutex<App>>;
+
+/// What an agent needs to know before calling the tools (sent as MCP server instructions and
+/// returned by `GET /api`).
+pub const INSTRUCTIONS: &str = r##"football-notes draws broadcast-style tactical markup on football frames: rings under players, name labels, pass and run arrows, zones, links, distances and spotlights, all in the pitch's perspective and drawn beneath the players.
+
+Workflow: new_project {image} (also finds the camera) -> detect_players (ids, teams, pitch positions; the preview writes each id above its player) -> add_annotation for each drawing -> render {path} to write the PNG -> save_project. Every change can be undone (undo) and is kept only after save_project.
+
+Coordinates: drawings use "space": "pitch" by default: metres with the origin at the centre spot, x along the length towards the right-hand goal of the frame, y across the pitch towards the far touchline. Each player's position is "pitch" in detect_players / list_detections: use it for ring centres, label targets and arrow ends. "space": "screen" uses frame pixels; pixel_to_pitch and pitch_to_pixel convert.
+
+Layers: "under_players" (default: players stand in front of the drawing), "over_players", "top" (use top for name labels).
+
+Examples:
+- ring under a player: {"type": "ellipse", "center": [x, y], "style": {"color": "#F2C230", "width": 0.16}}
+- name label (broadcast style: text on an underline with a leader to the ring; "offset" in pixels moves it, negative x puts the text left of the player): {"type": "label", "text": "(10) K. Mbappe", "target": [x, y], "layer": "top", "offset": [-30, 62], "style": {"color": "#F2C230", "font": {"family": "Times New Roman", "size": 27, "weight": 400}}}. "frame": "box" draws a filled box instead.
+- run: {"type": "arrow", "start": [x1, y1], "end": [x2, y2], "line": "dashed"}; pass: "line": "solid"; lofted pass: "lift": 4; dribble: "line": "wavy"; curve: "controls": [[x, y]]
+- arrow width: "style": {"width": 0.15} narrow, 0.35 normal, 0.6 wide (metres); no head: "head": {"length": 0}; bigger head: "head": {"length": 4.5, "width": 4.5}
+- zone: {"type": "zone", "points": [[x, y], ...], "style": {"fill": "#FFE14D55"}}
+Change a drawing with update_annotation {id, patch} (a JSON merge patch, e.g. {"style": {"color": "#FF4040"}})."##;

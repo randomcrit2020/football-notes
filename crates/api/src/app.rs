@@ -1,0 +1,602 @@
+//! The open project plus everything the document alone can't do: files, models, rendering.
+//! Every front end (MCP, HTTP, CLI, and later the GUI) calls [`App::call`].
+
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use football_notes_core::annotation::{Annotation, Label, LabelFrame, Layer, P2, Shape, Space};
+use football_notes_core::command::{Command, CommandError, Response, Session};
+use football_notes_core::document::{self, Document, Media, MediaKind};
+use football_notes_core::players::{Class, Role};
+use football_notes_core::style::{Color, Font, Style};
+use football_notes_render::occlusion::occlusion_mask;
+use football_notes_render::{Fonts, debug, image_from_pixmap, pixmap_from_image, render_document};
+use football_notes_vision::calibrate;
+use football_notes_vision::players::Players;
+use football_notes_vision::pnlcalib::PnlCalib;
+use football_notes_vision::runtime::{Provider, Runtime};
+use image::RgbaImage;
+use nalgebra::{Point2, Point3};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+use crate::catalog::{self, Source};
+use crate::players::{keep_manual_fixes, summary};
+
+/// Commands that need more than the document: files, models, rendering.
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
+#[serde(tag = "command", rename_all = "snake_case")]
+pub enum AppCommand {
+    /// Starts a project from a frame image (PNG or JPEG) and, by default, finds the pitch and the
+    /// camera in it. Returns a preview with the detected pitch lines. Nothing is written to disk
+    /// until `save_project`.
+    NewProject {
+        /// Path of the frame image.
+        image: String,
+        /// Project file that `save_project` writes; default `<image name>.fnotes.json` next to
+        /// the image.
+        #[serde(default)]
+        path: Option<String>,
+        /// Find the pitch and the camera right away.
+        #[serde(default = "yes")]
+        calibrate: bool,
+        /// Drop unsaved changes to the open project instead of refusing.
+        #[serde(default)]
+        discard_changes: bool,
+    },
+    /// Opens a `.fnotes.json` project file.
+    OpenProject {
+        path: String,
+        /// Drop unsaved changes to the open project instead of refusing.
+        #[serde(default)]
+        discard_changes: bool,
+    },
+    /// Writes the project to its file, or to `path` (which then becomes its file).
+    SaveProject {
+        #[serde(default)]
+        path: Option<String>,
+    },
+    /// The open project: file, frame and size, calibration, counts, undo state, unsaved changes.
+    ProjectInfo,
+    /// Finds the pitch and the camera in the frame (PnLCalib). Drawings in pitch space need it.
+    /// Returns a preview with the pitch lines as the camera sees them. Undoable.
+    Calibrate {
+        /// Refine the camera with the detected pitch lines.
+        #[serde(default = "yes")]
+        lines: bool,
+    },
+    /// Finds the people and the ball, masks them, and splits the players into teams by shirt
+    /// colour. Manual fixes (`assign_player`) survive a new run. Returns every player's id,
+    /// team, role and position (`pitch`, metres) and a preview with the ids written above the
+    /// players. Undoable.
+    DetectPlayers {
+        /// Trace player outlines with SAM 2.1 (otherwise YOLO's rougher masks).
+        #[serde(default = "yes")]
+        sam: bool,
+    },
+    /// Renders the frame with its drawings and returns a preview image. With `path`, also writes
+    /// the full-size PNG there.
+    Render {
+        #[serde(default)]
+        path: Option<String>,
+        /// Preview width in pixels (default: the server's preview width).
+        #[serde(default)]
+        max_width: Option<u32>,
+        /// Write each detection's id above it in the preview (never in the file).
+        #[serde(default)]
+        show_ids: bool,
+    },
+    /// Converts frame pixels to pitch metres, on the grass or at `height` metres.
+    PixelToPitch {
+        points: Vec<P2>,
+        #[serde(default)]
+        height: f64,
+    },
+    /// Converts pitch metres (at `height` metres above the grass) to frame pixels.
+    PitchToPixel {
+        points: Vec<P2>,
+        #[serde(default)]
+        height: f64,
+    },
+}
+
+fn yes() -> bool {
+    true
+}
+
+pub struct Config {
+    /// Folder holding `pnlcalib/`, `yolo26/` and `sam2/`.
+    pub models: PathBuf,
+    pub providers: &'static [Provider],
+    /// Width of preview images; 0 turns off the previews that follow changes.
+    pub preview_width: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct Image {
+    pub data: Vec<u8>,
+    pub mime: &'static str,
+}
+
+/// What a command returns: JSON, and for commands that change the picture, a preview.
+#[derive(Clone, Debug)]
+pub struct Output {
+    pub value: Value,
+    pub image: Option<Image>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorKind {
+    UnknownCommand,
+    BadArguments,
+    NotFound,
+    Conflict,
+    Invalid,
+    /// A model or a file failed.
+    Failed,
+}
+
+#[derive(Clone, Debug)]
+pub struct ApiError {
+    pub kind: ErrorKind,
+    pub message: String,
+}
+
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ApiError {}
+
+impl ApiError {
+    pub fn new(kind: ErrorKind, message: impl Into<String>) -> ApiError {
+        ApiError { kind, message: message.into() }
+    }
+}
+
+fn failed(e: impl std::fmt::Display) -> ApiError {
+    ApiError::new(ErrorKind::Failed, e.to_string())
+}
+
+fn invalid(e: impl std::fmt::Display) -> ApiError {
+    ApiError::new(ErrorKind::Invalid, e.to_string())
+}
+
+impl From<CommandError> for ApiError {
+    fn from(e: CommandError) -> ApiError {
+        let kind = match e {
+            CommandError::NotFound(_) => ErrorKind::NotFound,
+            CommandError::DuplicateId(_) => ErrorKind::Conflict,
+            CommandError::Invalid(_) => ErrorKind::Invalid,
+        };
+        ApiError::new(kind, e.to_string())
+    }
+}
+
+#[derive(Default)]
+struct Models {
+    rt: Option<Runtime>,
+    calib: Option<PnlCalib>,
+    players: Option<Players>,
+}
+
+struct Frame {
+    path: PathBuf,
+    image: RgbaImage,
+}
+
+pub struct App {
+    session: Session,
+    /// The project file `save_project` writes.
+    project: Option<PathBuf>,
+    /// The document as last opened or saved (`None`: never saved).
+    saved: Option<Document>,
+    frame: Option<Frame>,
+    models: Models,
+    fonts: Option<Fonts>,
+    pub config: Config,
+}
+
+impl App {
+    pub fn new(config: Config) -> App {
+        App { session: Session::default(), project: None, saved: Some(Document::default()), frame: None, models: Models::default(), fonts: None, config }
+    }
+
+    pub fn doc(&self) -> &Document {
+        &self.session.doc
+    }
+
+    pub fn project_path(&self) -> Option<&Path> {
+        self.project.as_deref()
+    }
+
+    pub fn unsaved(&self) -> bool {
+        self.saved.as_ref() != Some(&self.session.doc)
+    }
+
+    /// Opens a project file (dropping any unsaved changes).
+    pub fn open(&mut self, path: &Path) -> Result<(), ApiError> {
+        let doc = Document::load(path).map_err(|e| ApiError::new(ErrorKind::NotFound, e.to_string()))?;
+        self.saved = Some(doc.clone());
+        self.session = Session::new(doc);
+        self.project = Some(path.to_path_buf());
+        Ok(())
+    }
+
+    pub fn save(&mut self, path: Option<&Path>) -> Result<PathBuf, ApiError> {
+        let path = match path {
+            Some(p) => p.to_path_buf(),
+            None => self.project.clone().ok_or_else(|| ApiError::new(ErrorKind::Invalid, "the project has no file yet: pass a path"))?,
+        };
+        self.session.doc.save(&path).map_err(|e| failed(format!("writing {}: {e}", path.display())))?;
+        self.saved = Some(self.session.doc.clone());
+        self.project = Some(path.clone());
+        Ok(path)
+    }
+
+    /// Runs one command by name. `args` is the command's argument object (or null). With
+    /// `preview`, commands that change the picture also return a preview image.
+    pub fn call(&mut self, name: &str, args: Value, preview: bool) -> Result<Output, ApiError> {
+        let tool = catalog::find(name).ok_or_else(|| ApiError::new(ErrorKind::UnknownCommand, format!("no command named {name:?}")))?;
+        let mut obj = match args {
+            Value::Object(m) => m,
+            Value::Null => Map::new(),
+            _ => return Err(ApiError::new(ErrorKind::BadArguments, "arguments must be a JSON object")),
+        };
+        obj.insert("command".into(), Value::String(name.into()));
+        let bad = |e: serde_json::Error| ApiError::new(ErrorKind::BadArguments, format!("{name}: {e}"));
+        match tool.source {
+            Source::App => self.run_app(serde_json::from_value(Value::Object(obj)).map_err(bad)?),
+            Source::Document => {
+                let cmd: Command = serde_json::from_value(Value::Object(obj)).map_err(bad)?;
+                let mutates = cmd.mutates();
+                let resp = self.session.dispatch(cmd)?;
+                let changed = match &resp {
+                    Response::History { changed, .. } => *changed,
+                    _ => mutates,
+                };
+                let image = if changed && preview && self.config.preview_width > 0 && self.session.doc.media.is_some() { self.preview(None, false).ok() } else { None };
+                Ok(Output { value: serde_json::to_value(&resp).map_err(failed)?, image })
+            }
+        }
+    }
+
+    /// Runs `{"command": name, ...}` objects in order. All or nothing: if one fails, the project
+    /// is put back as it was and the error says which one.
+    pub fn call_batch(&mut self, items: Vec<Value>, preview: bool) -> Result<Vec<Value>, (usize, ApiError)> {
+        let backup = (self.session.clone(), self.project.clone(), self.saved.clone());
+        let mut out = Vec::new();
+        let mut last_image = None;
+        for (i, item) in items.into_iter().enumerate() {
+            let result = split_command(item).and_then(|(name, args)| self.call(&name, args, false));
+            match result {
+                Ok(o) => {
+                    out.push(o.value);
+                    last_image = o.image.or(last_image);
+                }
+                Err(e) => {
+                    (self.session, self.project, self.saved) = backup;
+                    return Err((i, e));
+                }
+            }
+        }
+        if preview && self.config.preview_width > 0 && self.session.doc.media.is_some() {
+            last_image = self.preview(None, false).ok().or(last_image);
+        }
+        if let Some(img) = last_image {
+            out.push(json!({"preview": {"mime": img.mime, "bytes": img.data.len()}}));
+        }
+        Ok(out)
+    }
+
+    fn run_app(&mut self, cmd: AppCommand) -> Result<Output, ApiError> {
+        match cmd {
+            AppCommand::NewProject { image, path, calibrate, discard_changes } => {
+                self.check_unsaved(discard_changes)?;
+                let image_path = absolute(Path::new(&image));
+                let size = image::image_dimensions(&image_path).map_err(|e| ApiError::new(ErrorKind::NotFound, format!("{}: {e}", image_path.display())))?;
+                let project = match path {
+                    Some(p) => absolute(Path::new(&p)),
+                    None => {
+                        let stem = image_path.file_stem().and_then(|s| s.to_str()).unwrap_or("frame");
+                        image_path.with_file_name(format!("{stem}.fnotes.json"))
+                    }
+                };
+                let doc = Document { media: Some(Media { path: image_path.display().to_string(), kind: MediaKind::Image, frame_time: None }), ..Document::default() };
+                self.session = Session::new(doc);
+                self.project = Some(project.clone());
+                self.saved = None;
+                let mut value = json!({"project": project.display().to_string(), "frame": image_path.display().to_string(), "size": [size.0, size.1]});
+                let mut image = None;
+                if calibrate {
+                    match self.calibrate(true) {
+                        Ok(out) => {
+                            value["calibration"] = out.value;
+                            image = out.image;
+                        }
+                        Err(e) => value["calibration"] = json!({"error": e.message}),
+                    }
+                }
+                if image.is_none() {
+                    image = self.preview(None, false).ok();
+                }
+                Ok(Output { value, image })
+            }
+            AppCommand::OpenProject { path, discard_changes } => {
+                self.check_unsaved(discard_changes)?;
+                self.open(&absolute(Path::new(&path)))?;
+                let image = self.preview(None, false).ok();
+                Ok(Output { value: self.info(), image })
+            }
+            AppCommand::SaveProject { path } => {
+                let path = self.save(path.map(|p| absolute(Path::new(&p))).as_deref())?;
+                Ok(Output { value: json!({"saved": path.display().to_string()}), image: None })
+            }
+            AppCommand::ProjectInfo => Ok(Output { value: self.info(), image: None }),
+            AppCommand::Calibrate { lines } => self.calibrate(lines),
+            AppCommand::DetectPlayers { sam } => self.detect_players(sam),
+            AppCommand::Render { path, max_width, show_ids } => {
+                let rendered = self.render_full()?;
+                let mut value = json!({"size": [rendered.image.width(), rendered.image.height()]});
+                if !rendered.skipped.is_empty() {
+                    value["skipped"] = rendered.skipped.iter().map(|s| json!({"id": s.id, "reason": s.reason})).collect();
+                }
+                if let Some(p) = path {
+                    let p = absolute(Path::new(&p));
+                    rendered.image.save(&p).map_err(|e| failed(format!("writing {}: {e}", p.display())))?;
+                    value["written"] = Value::String(p.display().to_string());
+                }
+                // No preview when previews are off and none was asked for (batch runs).
+                let width = max_width.unwrap_or(self.config.preview_width);
+                let image = match (width, show_ids) {
+                    (0, _) => None,
+                    (w, true) => Some(self.preview(Some(w), true)?),
+                    (w, false) => Some(encode_preview(&rendered.image, w)?),
+                };
+                Ok(Output { value, image })
+            }
+            AppCommand::PixelToPitch { points, height } => {
+                let cam = self.camera()?;
+                let out: Vec<Value> = points
+                    .iter()
+                    .map(|p| match cam.unproject_to_height(Point2::new(p[0], p[1]), height) {
+                        Some(w) => json!([round2(w.x), round2(w.y)]),
+                        None => Value::Null,
+                    })
+                    .collect();
+                Ok(Output { value: json!({"points": out, "note": "null: above the horizon"}), image: None })
+            }
+            AppCommand::PitchToPixel { points, height } => {
+                let cam = self.camera()?;
+                let out: Vec<Value> = points
+                    .iter()
+                    .map(|p| match cam.project(&Point3::new(p[0], p[1], height)) {
+                        Some(px) => json!([round2(px.x), round2(px.y)]),
+                        None => Value::Null,
+                    })
+                    .collect();
+                Ok(Output { value: json!({"points": out, "note": "null: behind the camera"}), image: None })
+            }
+        }
+    }
+
+    fn check_unsaved(&self, discard: bool) -> Result<(), ApiError> {
+        if self.unsaved() && !discard {
+            return Err(ApiError::new(ErrorKind::Conflict, "the open project has unsaved changes: save_project first, or pass discard_changes"));
+        }
+        Ok(())
+    }
+
+    fn info(&self) -> Value {
+        let doc = &self.session.doc;
+        json!({
+            "project": self.project.as_ref().map(|p| p.display().to_string()),
+            "frame": self.media_path().map(|p| p.display().to_string()),
+            "size": doc.calibration.as_ref().map(|c| c.image_size),
+            "calibrated": doc.calibration.is_some(),
+            "rms_error": doc.calibration.as_ref().map(|c| round2(c.rms_error)),
+            "pitch": [doc.pitch.length, doc.pitch.width],
+            "annotations": doc.annotations.len(),
+            "people": doc.detections.iter().filter(|d| d.class == Class::Person).count(),
+            "ball": doc.detections.iter().any(|d| d.class == Class::Ball),
+            "teams": doc.teams.iter().map(|t| json!({"id": t.id, "name": t.name, "kit": t.kit})).collect::<Vec<_>>(),
+            "occlusion": doc.occlusion,
+            "can_undo": self.session.can_undo(),
+            "can_redo": self.session.can_redo(),
+            "unsaved_changes": self.unsaved(),
+        })
+    }
+
+    fn media_path(&self) -> Option<PathBuf> {
+        self.session.doc.media_path(self.project.as_deref())
+    }
+
+    fn camera(&self) -> Result<football_notes_core::Camera, ApiError> {
+        self.session.doc.calibration.as_ref().map(|c| c.camera).ok_or_else(|| invalid("the frame is not calibrated: run calibrate first"))
+    }
+
+    /// The project's frame, loaded once and kept.
+    fn frame(&mut self) -> Result<&RgbaImage, ApiError> {
+        let media = self.session.doc.media.as_ref().ok_or_else(|| invalid("the project has no frame: start with new_project"))?;
+        if media.kind == MediaKind::Video {
+            return Err(invalid("video frames are not supported yet; export the frame as an image"));
+        }
+        let path = self.media_path().expect("media present");
+        if self.frame.as_ref().is_none_or(|f| f.path != path) {
+            let image = image::open(&path).map_err(|e| ApiError::new(ErrorKind::NotFound, format!("reading {}: {e}", path.display())))?.to_rgba8();
+            self.frame = Some(Frame { path, image });
+        }
+        Ok(&self.frame.as_ref().expect("just loaded").image)
+    }
+
+    fn runtime(models: &mut Models) -> Result<&Runtime, ApiError> {
+        if models.rt.is_none() {
+            models.rt = Some(Runtime::new().map_err(failed)?);
+        }
+        Ok(models.rt.as_ref().expect("just made"))
+    }
+
+    fn calibrate(&mut self, lines: bool) -> Result<Output, ApiError> {
+        let rgb = image::DynamicImage::ImageRgba8(self.frame()?.clone()).to_rgb8();
+        if self.models.calib.is_none() {
+            let dir = self.config.models.join("pnlcalib");
+            let rt = Self::runtime(&mut self.models)?;
+            self.models.calib = Some(PnlCalib::load(rt, &dir, self.config.providers).map_err(|e| failed(format!("loading the pitch model from {}: {e}", dir.display())))?);
+        }
+        let net = self.models.calib.as_mut().expect("loaded");
+        let t = Instant::now();
+        let det = net.detect(&rgb).map_err(failed)?;
+        let cal = calibrate::calibrate(&det, rgb.dimensions(), calibrate::Options { refine_with_lines: lines, ..calibrate::Options::default() })
+            .map_err(|e| invalid(format!("pitch not found: {e}")))?;
+        let calibration = document::Calibration { model: "pnlcalib".into(), image_size: [rgb.width(), rgb.height()], camera: cal.camera, rms_error: cal.rms_error };
+        self.session.dispatch(Command::SetCalibration { calibration: Some(calibration) })?;
+        let value = json!({
+            "rms_error": round2(cal.rms_error),
+            "keypoints": det.keypoints.len(),
+            "lines": det.lines.len(),
+            "camera_position": [round2(cal.camera.center.x), round2(cal.camera.center.y), round2(cal.camera.center.z)],
+            "ms": t.elapsed().as_millis() as u64,
+        });
+        let mut pm = pixmap_from_image(self.frame()?);
+        debug::draw_pitch(&mut pm, &cal.camera, 2.0, [255, 230, 0, 230]);
+        let image = if self.config.preview_width > 0 { encode_preview(&image_from_pixmap(&pm), self.config.preview_width).ok() } else { None };
+        Ok(Output { value, image })
+    }
+
+    fn detect_players(&mut self, sam: bool) -> Result<Output, ApiError> {
+        let rgb = image::DynamicImage::ImageRgba8(self.frame()?.clone()).to_rgb8();
+        if self.models.players.is_none() {
+            let dir = self.config.models.clone();
+            let rt = Self::runtime(&mut self.models)?;
+            self.models.players = Some(Players::load(rt, &dir, self.config.providers).map_err(|e| failed(format!("loading the player models from {}: {e}", dir.display())))?);
+        }
+        let net = self.models.players.as_mut().expect("loaded");
+        let cam = football_notes_render::flatten::camera_for(&self.session.doc, rgb.dimensions());
+        let t = Instant::now();
+        let opts = football_notes_vision::players::Options { sam: sam && net.has_sam(), ..Default::default() };
+        let mut found = net.detect(&rgb, cam.as_ref(), &opts).map_err(failed)?;
+        keep_manual_fixes(&self.session.doc.detections, &mut found);
+        let teams = football_notes_vision::teams::assign(&rgb, &mut found, &self.session.doc.teams, &Default::default());
+        self.session.dispatch(Command::SetDetections { detections: found, teams: Some(teams) })?;
+        let mut value = summary(&self.session.doc);
+        value["ms"] = json!(t.elapsed().as_millis() as u64);
+        if !opts.sam {
+            value["masks"] = json!(if sam { "yolo (SAM 2.1 not found)" } else { "yolo" });
+        }
+        let image = if self.config.preview_width > 0 { self.preview(None, true).ok() } else { None };
+        Ok(Output { value, image })
+    }
+
+    fn render_full(&mut self) -> Result<football_notes_render::Rendered, ApiError> {
+        self.render_doc(None)
+    }
+
+    fn render_doc(&mut self, doc: Option<&Document>) -> Result<football_notes_render::Rendered, ApiError> {
+        self.frame()?;
+        let frame = &self.frame.as_ref().expect("loaded").image;
+        let doc = doc.unwrap_or(&self.session.doc);
+        let fonts = self.fonts.get_or_insert_with(Fonts::system);
+        let mask = occlusion_mask(doc, frame);
+        Ok(render_document(doc, frame, mask.as_ref(), fonts))
+    }
+
+    /// A small JPEG of the current picture; with `ids`, each detection's id is written above it.
+    pub fn preview(&mut self, max_width: Option<u32>, ids: bool) -> Result<Image, ApiError> {
+        let rendered = if ids {
+            let doc = with_id_tags(&self.session.doc);
+            self.render_doc(Some(&doc))?
+        } else {
+            self.render_full()?
+        };
+        encode_preview(&rendered.image, max_width.unwrap_or(self.config.preview_width).max(64))
+    }
+
+    /// The full-size render as PNG bytes.
+    pub fn render_png(&mut self) -> Result<Vec<u8>, ApiError> {
+        let rendered = self.render_full()?;
+        let mut out = std::io::Cursor::new(Vec::new());
+        rendered.image.write_to(&mut out, image::ImageFormat::Png).map_err(failed)?;
+        Ok(out.into_inner())
+    }
+}
+
+/// `{"command": "x", ...}` → ("x", the rest).
+pub fn split_command(item: Value) -> Result<(String, Value), ApiError> {
+    let Value::Object(mut m) = item else {
+        return Err(ApiError::new(ErrorKind::BadArguments, "each command must be an object with a \"command\" field"));
+    };
+    match m.remove("command") {
+        Some(Value::String(name)) => Ok((name, Value::Object(m))),
+        _ => Err(ApiError::new(ErrorKind::BadArguments, "missing \"command\" field")),
+    }
+}
+
+/// A copy of the document with a small screen label above each detection, on top of everything.
+fn with_id_tags(doc: &Document) -> Document {
+    let mut out = doc.clone();
+    let style = Style {
+        color: Color::rgba(0, 0, 0, 0),
+        width: 1.0,
+        shadow: false,
+        fill: Some(Color::rgba(0, 0, 0, 170)),
+        font: Font { size: 17.0, weight: 700, ..Font::default() },
+        text_color: Color::WHITE,
+        ..Style::default()
+    };
+    for d in &doc.detections {
+        let colour = d.team.as_ref().and_then(|t| doc.teams.iter().find(|x| &x.id == t)).and_then(|t| t.kit.first().copied());
+        let text_color = match (d.role, colour) {
+            (Role::Other | Role::Referee, _) => Color::rgb(255, 120, 255),
+            (_, Some(c)) => Color { a: 255, ..c },
+            _ => Color::WHITE,
+        };
+        out.annotations.push(Annotation {
+            id: format!("__id_{}", d.id),
+            layer: Layer::Top,
+            space: Space::Screen,
+            hidden: false,
+            style: Style { text_color, ..style.clone() },
+            shape: Shape::Label(Label {
+                text: d.id.clone(),
+                target: [(d.bbox[0] + d.bbox[2]) / 2.0, d.bbox[1]],
+                offset: [0.0, -13.0],
+                pointer: false,
+                frame: LabelFrame::Box,
+                gap: 0.0,
+                on_grass: false,
+                angle_deg: 0.0,
+                grass_size: 2.4,
+            }),
+        });
+    }
+    out
+}
+
+fn encode_preview(img: &RgbaImage, max_width: u32) -> Result<Image, ApiError> {
+    let small = if img.width() > max_width {
+        let h = (img.height() as f64 * max_width as f64 / img.width() as f64).round().max(1.0) as u32;
+        image::imageops::resize(img, max_width, h, image::imageops::FilterType::Triangle)
+    } else {
+        img.clone()
+    };
+    let rgb = image::DynamicImage::ImageRgba8(small).to_rgb8();
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85).encode_image(&rgb).map_err(failed)?;
+    Ok(Image { data: out.into_inner(), mime: "image/jpeg" })
+}
+
+fn round2(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+
+/// Absolute, without Windows' verbatim prefix, so project files stay readable.
+fn absolute(p: &Path) -> PathBuf {
+    let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let s = abs.display().to_string();
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) => PathBuf::from(rest),
+        None => abs,
+    }
+}

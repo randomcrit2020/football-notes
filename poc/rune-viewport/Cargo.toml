@@ -1,0 +1,25 @@
+[package]
+name = "poc-rune-viewport"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[workspace]
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "d81a070ccbb97d4352779c2a7dce3fdb587ee5d2" }
+image = { version = "0.25", default-features = false, features = ["png"] }
+tiny_http = "0.12"
+
+# Rune's forks: Cargo does not inherit [patch] from a git dependency, so every
+# entry in Rune's root Cargo.toml is repeated here at the same rev.
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "d81a070ccbb97d4352779c2a7dce3fdb587ee5d2" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "d81a070ccbb97d4352779c2a7dce3fdb587ee5d2" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "d81a070ccbb97d4352779c2a7dce3fdb587ee5d2" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "d81a070ccbb97d4352779c2a7dce3fdb587ee5d2" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "d81a070ccbb97d4352779c2a7dce3fdb587ee5d2" }
+
+[profile.dev.package."*"]
+opt-level = 2

@@ -1,0 +1,15 @@
+[package]
+name = "football-notes-vision"
+description = "Model inference: pitch calibration, player detection, masks and team colours."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+football-notes-core = { workspace = true }
+image = { workspace = true }
+nalgebra = { workspace = true }
+ort = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }

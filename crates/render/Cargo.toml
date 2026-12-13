@@ -1,0 +1,18 @@
+[package]
+name = "football-notes-render"
+description = "Compositor, perspective shapes, text, and PNG/SVG/HTML export."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+football-notes-core = { workspace = true }
+fontdb = { workspace = true }
+image = { workspace = true }
+nalgebra = { workspace = true }
+rustybuzz = { workspace = true }
+tiny-skia = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

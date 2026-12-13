@@ -1,0 +1,9 @@
+[package]
+name = "football-notes-data"
+description = "TheAnalyst/Opta parsers, rosters, kits and roster text parsing."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]

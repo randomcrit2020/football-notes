@@ -1,0 +1,39 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/core",
+    "crates/vision",
+    "crates/render",
+    "crates/media",
+    "crates/data",
+    "crates/api",
+    "apps/cli",
+]
+# Proof-of-concept crates are standalone workspaces (Rune needs its own
+# [patch.crates-io] forks, which must not leak into the main workspace yet).
+exclude = ["poc"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[workspace.dependencies]
+football-notes-core = { path = "crates/core" }
+football-notes-vision = { path = "crates/vision" }
+football-notes-render = { path = "crates/render" }
+football-notes-api = { path = "crates/api" }
+
+anyhow = "1"
+clap = { version = "4.6", features = ["derive"] }
+fontdb = "0.24"
+rustybuzz = "0.20"
+schemars = "1.2"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+nalgebra = { version = "0.35", features = ["serde-serialize"] }
+ort = { version = "=2.0.0-rc.15", features = ["cuda", "directml"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tiny-skia = "0.12"

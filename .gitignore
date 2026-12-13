@@ -1,0 +1,27 @@
+# Rust (root and standalone poc workspaces)
+target/
+
+# Broadcast footage and frames: copyrighted, never commit
+/samples/
+*.mkv
+*.mp4
+*.ts
+
+# Downloaded model weights
+/models/
+*.onnx
+*.pt
+
+# NVIDIA CUDA/cuDNN runtime wheels installed locally with uv
+.cuda/
+
+# Python export tooling (uv); .cache holds third-party checkouts (PnLCalib) and weights
+.venv/
+.cache/
+__pycache__/
+
+# Local config / editors
+.env
+.claude/settings.local.json
+.vscode/
+.idea/

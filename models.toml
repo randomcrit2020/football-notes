@@ -1,0 +1,59 @@
+# Models used by football-notes. The ONNX files in models/ are generated from these source
+# checkpoints by the scripts in tools/export (see docs/dev-setup.md); none of them are committed.
+# sha256 and size are for the source checkpoint, so a download can be checked before export.
+
+[[model]]
+id = "pnlcalib-keypoints"
+task = "pitch calibration: 57 keypoint heatmaps"
+source = "https://github.com/mguti97/PnLCalib/releases/tag/v1.0.0"
+file = "SV_kp"
+size = 264964645
+sha256 = "7ea78fa76aaf94976a8eca428d6e3c59697a93430cba1a4603e20284b61f5113"
+licence = "CC BY 4.0 (weights); code GPL-2.0-or-later, not vendored"
+credit = "Gutiérrez-Pérez & Agudo, PnLCalib (arXiv:2404.08401)"
+export = "tools/export/export_pnlcalib.py"
+onnx = "models/pnlcalib/pnlcalib_kp.onnx"
+input = [1, 3, 540, 960]
+providers = ["cuda", "directml", "cpu"]
+
+[[model]]
+id = "pnlcalib-lines"
+task = "pitch calibration: 23 line heatmaps"
+source = "https://github.com/mguti97/PnLCalib/releases/tag/v1.0.0"
+file = "SV_lines"
+size = 264857893
+sha256 = "d72f4ed71734a2e3df9fa084f666e9b8adaef21bf69bac8952d6d3f970ff7455"
+licence = "CC BY 4.0 (weights); code GPL-2.0-or-later, not vendored"
+credit = "Gutiérrez-Pérez & Agudo, PnLCalib (arXiv:2404.08401)"
+export = "tools/export/export_pnlcalib.py"
+onnx = "models/pnlcalib/pnlcalib_lines.onnx"
+input = [1, 3, 540, 960]
+providers = ["cuda", "directml", "cpu"]
+
+[[model]]
+id = "yolo26l-seg"
+task = "people and ball: boxes and instance masks (COCO)"
+source = "https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26l-seg.pt"
+file = "yolo26l-seg.pt"
+size = 63700037
+sha256 = "636024306410afa1732692322fba57d22ea2b1c2f07613fcee131a93d7dd380c"
+licence = "AGPL-3.0"
+credit = "Ultralytics YOLO26"
+export = "tools/export/export_yolo.py"
+onnx = "models/yolo26/yolo26l-seg.onnx"
+input = [1, 3, 736, 1280]
+providers = ["cuda", "directml", "cpu"]
+
+[[model]]
+id = "sam2.1-tiny"
+task = "player masks from box prompts (encoder + decoder)"
+source = "https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_tiny.pt"
+file = "sam2.1_hiera_tiny.pt"
+size = 156008466
+sha256 = "7402e0d864fa82708a20fbd15bc84245c2f26dff0eb43a4b5b93452deb34be69"
+licence = "Apache-2.0"
+credit = "Meta AI, SAM 2 (github.com/facebookresearch/sam2)"
+export = "tools/export/export_sam2.py"
+onnx = ["models/sam2/sam2_encoder.onnx", "models/sam2/sam2_decoder.onnx"]
+input = [1, 3, 1024, 1024]
+providers = ["cuda", "directml", "cpu"]

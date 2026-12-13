@@ -1,0 +1,141 @@
+//! The project document (`*.fnotes.json`).
+
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::annotation::Annotation;
+use crate::camera::Camera;
+use crate::players::{Detection, Occlusion, Team};
+
+pub const FORMAT_VERSION: u32 = 1;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaKind {
+    #[default]
+    Image,
+    Video,
+}
+
+/// The frame being marked up. Referenced by path, never embedded.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Media {
+    pub path: String,
+    #[serde(default)]
+    pub kind: MediaKind,
+    /// Seconds into a video.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_time: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PitchSize {
+    pub length: f64,
+    pub width: f64,
+}
+
+impl Default for PitchSize {
+    fn default() -> Self {
+        PitchSize { length: crate::pitch::LENGTH, width: crate::pitch::WIDTH }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Calibration {
+    /// Which model or tool produced it (`pnlcalib`, `manual`).
+    pub model: String,
+    /// Pixel size of the frame the camera belongs to.
+    pub image_size: [u32; 2],
+    pub camera: Camera,
+    /// RMS keypoint error in pixels.
+    #[serde(default)]
+    pub rms_error: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Document {
+    pub version: u32,
+    #[serde(default)]
+    pub media: Option<Media>,
+    #[serde(default)]
+    pub pitch: PitchSize,
+    #[serde(default)]
+    pub calibration: Option<Calibration>,
+    #[serde(default)]
+    pub annotations: Vec<Annotation>,
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    /// People and the ball found in the frame.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub detections: Vec<Detection>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub teams: Vec<Team>,
+    #[serde(default)]
+    pub occlusion: Occlusion,
+}
+
+fn default_theme() -> String {
+    "classic".into()
+}
+
+impl Default for Document {
+    fn default() -> Self {
+        Document {
+            version: FORMAT_VERSION,
+            media: None,
+            pitch: PitchSize::default(),
+            calibration: None,
+            annotations: Vec::new(),
+            theme: default_theme(),
+            detections: Vec::new(),
+            teams: Vec::new(),
+            occlusion: Occlusion::default(),
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum LoadError {
+    #[error("reading {0}: {1}")]
+    Io(String, std::io::Error),
+    #[error("parsing {0}: {1}")]
+    Json(String, serde_json::Error),
+    #[error("{0}: format version {1} is newer than this build understands ({FORMAT_VERSION})")]
+    TooNew(String, u32),
+}
+
+impl Document {
+    pub fn load(path: &Path) -> Result<Document, LoadError> {
+        let name = path.display().to_string();
+        let text = std::fs::read_to_string(path).map_err(|e| LoadError::Io(name.clone(), e))?;
+        let doc: Document = serde_json::from_str(&text).map_err(|e| LoadError::Json(name.clone(), e))?;
+        if doc.version > FORMAT_VERSION {
+            return Err(LoadError::TooNew(name, doc.version));
+        }
+        Ok(doc)
+    }
+
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
+        std::fs::write(path, text + "\n")
+    }
+
+    /// The media path, resolved against the project file's folder when relative.
+    pub fn media_path(&self, project_file: Option<&Path>) -> Option<std::path::PathBuf> {
+        let m = self.media.as_ref()?;
+        let p = Path::new(&m.path);
+        Some(match project_file.and_then(Path::parent) {
+            Some(dir) if p.is_relative() => dir.join(p),
+            _ => p.to_path_buf(),
+        })
+    }
+
+    pub fn detection(&self, id: &str) -> Option<&Detection> {
+        self.detections.iter().find(|d| d.id == id)
+    }
+
+    pub fn annotation(&self, id: &str) -> Option<&Annotation> {
+        self.annotations.iter().find(|a| a.id == id)
+    }
+}

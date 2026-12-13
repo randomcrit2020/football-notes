@@ -1,0 +1,37 @@
+[project]
+name = "football-notes-export"
+version = "0.0.1"
+description = "One-off model export and reference scripts for football-notes (not shipped)."
+requires-python = ">=3.11,<3.13"
+license = "AGPL-3.0-or-later"
+dependencies = [
+    "torch",
+    "torchvision",
+    "onnx",
+    "onnxruntime",
+    "numpy",
+    "opencv-python-headless",
+    "scipy",
+    "shapely",
+    "pyyaml",
+    "pillow",
+    "matplotlib",
+    "tqdm",
+    # YOLO26-seg export (AGPL-3.0)
+    "ultralytics",
+    # SAM 2.1 (checkout in .cache/sam2, Apache-2.0) needs these at import time
+    "hydra-core",
+    "iopath",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+torchvision = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true

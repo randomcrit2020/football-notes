@@ -1,0 +1,443 @@
+# football-notes — design plan
+
+Status: draft, 2026-12-13. Nothing is implemented yet.
+
+football-notes is a desktop app for marking up football broadcast frames. The drawings follow the pitch's perspective: arrows, player ellipses, zones, lines and labels lie on the grass, and players stand in front of them. Every function can also be called from an API (MCP and HTTP), so agents can produce the same markups.
+
+It is free and open source under AGPL-3.0, and is distributed through GitHub only (crates are never published to crates.io).
+
+---
+
+## 1. Goals and non-goals
+
+### v1 (single frame)
+
+- Open an **image**, or a **video file**. For video, scrub to any frame and freeze it.
+- **Automatic pitch calibration.** Detect pitch keypoints and lines, then compute the homography and the full camera (position, rotation, focal length).
+- **Automatic players.** Detect players, goalkeepers, referees and the ball, with rough per-player masks. Split players into teams by shirt colour, using the kit colours from the match data. The user can correct any assignment on a frame.
+- **Perspective-correct drawings** (see §6): arrows, ellipses, zones, links between players, distance labels, text labels, a spotlight effect and freehand.
+- **Occlusion.** Each drawing sits either under the players or over them. This is a per-drawing option.
+- **Match data.** Load TheAnalyst/Opta JSON files to get lineups and kit colours. Rosters can also be pasted as text and cleaned up.
+- **Export:** a PNG at source resolution, and an HTML/SVG bundle that draws the markup over the image exactly (for blogs). The HTML version loads Google Fonts.
+- **API-first.** Every GUI action is a command. The same commands are available through MCP (stdio), HTTP and a CLI.
+- **Platforms:** Windows first. The code must stay Linux-compatible, but no Linux binaries are built.
+
+### v2 (video and data)
+
+- Player tracking, drawings that follow a player, player runs drawn on the grass, and animated video export.
+- Drawing shots and passes from Opta event data. Shot end points go into the goal mouth using the goal-mouth Y/Z values (qualifiers 102/103).
+- Optional fine-tuning of the detector on football data.
+
+### Non-goals
+
+- Close-ups and frames without a visible pitch. The app detects these and refuses to calibrate.
+- Measuring real heights. Arcs are raised by hand. Camera calibration is used only to draw vertical elements correctly.
+- Downloading match data. The user opens the files themselves.
+
+---
+
+## 2. Decisions so far
+
+| Topic | Decision |
+|---|---|
+| Language | Rust. Python only for one-time model export scripts, run with **uv**. |
+| GUI | **Rune** (github.com/anomalyco/rune), pinned to one `dev` revision. Kept behind a thin crate so it can be replaced. Gate: the 2-day proof of concept in M0. |
+| Inference | ONNX Runtime through the `ort` crate. CUDA on NVIDIA (needs CUDA 12.8 or newer for the Blackwell RTX 50 series), DirectML as fallback, CPU last. |
+| Pitch model | **PnLCalib** only. No fallback model: frames it cannot calibrate return `PitchNotFound`. |
+| Player model | Stock **Ultralytics YOLO26-seg** (AGPL). Optional fine-tune later. |
+| Masks | **SAM 2.1-tiny**, prompted with each player's box. MobileSAM as the fast fallback. "Rough" quality is acceptable. |
+| Team colours | Lab colours and CIEDE2000 distance against the kit hex colours from match data, with a per-frame manual override. |
+| Rendering | The core composites with **tiny-skia** (CPU). The GUI shows the result and draws live previews. |
+| Video I/O | The `ffmpeg` command-line tool as a subprocess (it must be on PATH). |
+| Licence | AGPL-3.0. Model credits are listed in §12. |
+| Coordinates | Internally metres. Provider systems (Opta, StatsBomb, Wyscout, Tracab, Metrica…) are converted at the API boundary. |
+
+---
+
+## 3. Architecture
+
+```
+football-notes/
+  Cargo.toml                 workspace; every crate has publish = false
+  crates/
+    core/      data model, project file, command set, undo/redo, geometry
+               (pitch templates, camera, projection, curves, coordinate systems)
+    vision/    ort inference: pitch calibration, players, masks, team colours
+    render/    tiny-skia compositor, perspective shapes, text, SVG/HTML export
+    media/     image loading, video probe/seek/frame grab via ffmpeg
+    data/      TheAnalyst/Opta parsers, rosters, kits, roster paste parser
+  apps/
+    gui/       Rune app. Sends core commands and never holds state of its own.
+    cli/       `football-notes` binary: `mcp` (stdio), `serve` (HTTP), `render`, batch jobs
+  tools/
+    export/    uv project: scripts that convert model weights to ONNX
+  scripts/     cut-samples.ps1 and other developer helpers
+  models.toml  model manifest (URL, sha256, licence, input size); committed
+  models/      downloaded or exported ONNX files (git-ignored)
+  samples/     broadcast clips and frames for testing (git-ignored, copyrighted)
+  docs/
+```
+
+Rules:
+
+- **`core` knows nothing about Rune, ort or ffmpeg.** All state changes go through `core::Command`, which can be serialised and undone, and is described by a JSON schema (`schemars`).
+- **One command set, four front ends.** The GUI, MCP, HTTP and CLI all call `core::dispatch(Command) -> Result<Response>`. If an action can't be done through the API, it isn't finished.
+- **One rendering path.** The GUI's final image, PNG export and MCP previews all come from the same `render` crate. While the user drags, the GUI draws a live preview with Rune's `canvas`, then replaces it with the core's render.
+- **Inference runs off the UI thread.** Results come back as commands (`SetCalibration`, `SetDetections`) through Rune's `AppHandle::update`.
+
+---
+
+## 4. Vision pipeline
+
+### 4.1 Pitch calibration: PnLCalib (primary)
+
+- Repo: github.com/mguti97/PnLCalib. Code is GPL-2.0-or-later; weights are CC BY 4.0 (from GitHub Releases v1.0.0).
+- Two HRNetV2-W48 heatmap networks at 540×960: one for 57+1 keypoints, one for 23+1 lines. The lines include the goal posts and crossbars.
+- Steps:
+  1. Export both networks to ONNX (FP16) with `tools/export`.
+  2. **Reimplement the post-processing in pure Rust**, using `nalgebra` plus a Levenberg–Marquardt crate (no OpenCV dependency):
+     - heatmap peak decoding (max-pool with thresholds of about 0.34 for keypoints and 0.79 for lines);
+     - keypoint completion from line intersections, circle tangent points and quarter points;
+     - RANSAC homography, swept over several thresholds;
+     - camera initialisation (focal length from the homography, principal point at the image centre);
+     - PnP refinement, then refinement against the detected lines.
+  3. Output a `Calibration`: the homography, the camera P (3×4), the focal length, the reprojection RMSE, the inlier count and a confidence.
+- Quality gate: fewer than 4 inliers or an RMSE above a threshold means `PitchNotFound`, and the app draws no perspective.
+- Left/right ambiguity: use PnLCalib's line-angle relabelling, plus the main-camera prior (the camera is on the near touchline).
+- Hard frames: reuse the camera position solved from good frames of the same clip, and solve only pan, tilt and focal length (v1.1).
+- The goal mouth comes directly from P: points (±52.5, y, z), with |y| ≤ 3.66 m and 0 ≤ z ≤ 2.44 m.
+
+### 4.2 Players, masks, teams
+
+1. **Detection:** YOLO26-seg (COCO), keeping `person` and `sports ball`, at 1280 px. Its output head needs no NMS. A tiled second pass looks for the ball only, keeping the single best hit. Detections outside the pitch area (the grass mask plus the calibration hull) are dropped.
+2. **Masks:** SAM 2.1-tiny. The encoder runs once per frame (two 1080² tiles for distant players). Each detection box becomes a prompt (two points, labels 2 and 3), all decoded in one batch, with the logits thresholded at 0. YOLO's own masks are the fallback.
+3. **Teams:**
+   - Take the torso region (the upper 15–55% of the mask) and drop grass, skin and extreme pixels.
+   - Compute the dominant colour in Lab and score it with CIEDE2000 against the kit hex colours.
+   - Refit the reference colours to each frame to absorb white-balance shifts.
+   - Flag low-margin players for a one-click fix.
+   - With no kit data: KMeans with k=2, matched to the teams by the user.
+4. **Roles:** goalkeeper and referee come from colour. Each role has its own colour set, so they never land in an outfield cluster.
+
+### 4.3 Model management
+
+- Each model in `models.toml` has: id, URL (GitHub Releases / Hugging Face), sha256, licence, credit line, input size and runtime provider hints.
+- The first run downloads the default models (roughly 600–800 MB) into `models/`.
+- `tools/export` (uv) reproduces every ONNX file from the original checkpoints, so the release assets can be checked.
+
+---
+
+## 5. Coordinates and pitch
+
+- **Canonical frame:** metres. Origin at the pitch centre, x along the length (towards the right goal of the calibrated view), y across the width, z up.
+- **Pitch size:** 105×68 m by default, editable per project. The markings (penalty area, goal area, circle, spots) always have their fixed sizes.
+- **Provider systems:** Opta (0–100 on both axes), StatsBomb (120×80), Wyscout (0–100), Tracab (cm, origin at the centre), Metrica (0–1), Sportec and SkillCorner.
+  - Conversion is piecewise linear between the pitch markings, because Opta-style systems don't scale evenly against metres. Follow kloppy's approach, and check its licence before porting any code.
+- **Attacking direction:** a per-frame switch ("home attacks ←/→"). Provider coordinates are relative to the attacking team.
+- **Opta goal mouth:** commonly cited values are posts at Y 45.2/54.8 and the crossbar at Z ≈ 38. **These are unverified; check them against Opta's documentation before v2.**
+
+---
+
+## 6. Drawings
+
+### 6.1 Types (v1)
+
+| Type | Notes |
+|---|---|
+| Arrow | Straight or bendable (Bézier control points on the pitch plane). Styles: pass (solid), run (dashed), dribble (wavy), shot (an arc raised by hand). |
+| Player ellipse | A ring of real radius on the grass at the player's foot point. Optional glow and fill. |
+| Zone | Polygon or rectangle on the grass, with fill alpha and outline. |
+| Link | A line between players or points (back line, passing lane). |
+| Distance label | Measures in metres between two pitch points. |
+| Text label | Either fixed to the screen (the "(10) K. Mbappé" style: text on an underline with a leader from the player's ring, or a filled box), or painted on the grass in perspective. A per-label option. |
+| Spotlight | Dims everything outside one or more ellipses or zones. |
+| Freehand | Screen-space or pitch-space stroke. |
+
+### 6.2 Perspective arrows
+
+- **Shaft:** a ribbon on the pitch plane with a real width in metres, so it narrows with distance. Optional taper, outline, soft shadow on the grass, and a tail that fades out.
+- **Arrowhead:** a polygon in 3D at the arrow tip, with a **roll** setting: 0° lies flat on the grass, 90° stands upright (perpendicular to the pitch), any value between is allowed. Projected with the camera P.
+- **Lift:** any arrow can be pushed up by hand. Its height profile is a smooth bump scaled by a "lift" value in metres, so shots and lofted passes rise. Used with the camera when available.
+- **Dashes and waves** are generated in pitch space, so their spacing also follows the perspective.
+
+### 6.3 Shared drawing properties
+
+- `space`: `pitch` | `screen`
+- `layer`: `under_players` | `over_players` | `top`
+- `style` (colour, width, dash, opacity, shadow, font), from a theme preset or overridden per drawing
+- `anchor`: a fixed point, or attached to a detected player id (in v2 it follows the track)
+
+### 6.4 Layer stack (GUI and export)
+
+1. Frame
+2. `under_players` drawings
+3. Player cutout: the frame pixels, opaque only where the mask says "player"
+4. `over_players` drawings
+5. `top` drawings (screen labels, UI)
+
+### 6.5 Labels and fonts
+
+- Name template is configurable per theme. Default: `({shirtNumber}) {matchName}`.
+- Google Fonts are downloaded once from the google/fonts repository (OFL/Apache) and cached. Rendering uses the same font file.
+- The HTML export loads the same font from Google Fonts. The SVG keeps labels as real text (searchable); converting text to outlines is an option for pixel-perfect output.
+
+---
+
+## 7. Match data
+
+- Open any `theanalyst_<matchId>_*.json`. The app finds the related files with the same match id in that folder:
+  - `_match.json`: teams, `liveData.lineUp[]` (formation; each player's `matchName`, `shirtNumber`, `position`, `positionSide`, `formationPlace`), substitutions, goals, cards.
+  - `_matchstats.json`: `liveData.lineUp[].kit` with `colour1`/`colour2` hex and home/away type. This feeds the team-colour priors.
+  - `_matchevent.json`: events with x/y and qualifiers (102/103 are the goal-mouth Y/Z). Used in v2.
+  - `_matchexpectedgoals.json`, `_passmatrix.json`, `_matchstream.json`: kept for later features.
+- **Roster paste parser:** accepts lines like `10 Mbappé`, `Mbappé (10)` or `1. Raya` and CSV or tab-separated text. Shows a cleanup table to fix rows before saving.
+- **Player picker:** click a detected player to open a list of that team's players, sorted by shirt number, with search. Substitutes are included.
+- Each frame links to one match. A Match of the Day recording covers several matches, so the link is per frame.
+
+---
+
+## 8. Project file and exports
+
+### Project file (`*.fnotes.json`)
+
+```jsonc
+{
+  "version": 1,
+  "media": { "path": "…/clip.mkv", "kind": "video", "frame_time": 12.34 },   // referenced, not embedded
+  "pitch": { "length": 105.0, "width": 68.0 },
+  "calibration": { "model": "pnlcalib", "image_size": [1920, 1080], "camera": {...}, "rms_error": 4.9 },
+  "match": { "source": "theanalyst", "match_id": "5b7x…", "attacking": { "home": "left" } },
+  "teams": [{ "id": "home", "kit": ["#66CCFF", "#FFFFFF"] }, { "id": "away", "kit": ["#000000"] }],
+  "detections": [{ "id": "p7", "class": "player", "bbox": [...], "foot": [x, y], "team": "home", "roster_id": "…", "mask": "rle:…" }],
+  "annotations": [{ "id": "a1", "type": "arrow", "space": "pitch", "layer": "under_players",
+                    "start": [x, y], "end": [x, y], "controls": [[x, y]], "line": "solid", "lift": 0.0,
+                    "head": { "roll_deg": 90 }, "style": { "color": "#FFFFFF", "width": 0.35 } }],
+  "theme": "classic"
+}
+```
+
+### Exports
+
+- **PNG:** source resolution. The same render is used for MCP previews.
+- **Web bundle:**
+  - `frame.webp` (the frame)
+  - `cutout.webp` (the transparent player layer)
+  - `under.svg` and `over.svg` (the drawing layers)
+  - `index.html` (a small script that stacks the layers and loads Google Fonts)
+
+  The SVG `viewBox` uses image pixels, so the layers scale with the image. Perspective is already flattened into ordinary shapes, so the browser needs no 3D. A single self-contained HTML file is an option.
+- **Analytics JSON:** drawing and player positions in the chosen provider coordinates.
+
+---
+
+## 9. API
+
+- **Commands** (illustrative): `project.open/save`, `media.open`, `media.seek`, `frame.freeze`, `calibration.detect/get/set_pitch_size`, `players.detect/list/assign/set_team`, `teams.set_kit`, `match.load(path)`, `roster.parse_text`, `annotation.add/update/delete/list`, `theme.get/set`, `coords.convert`, `render.preview`, `export.png/web/analytics`, `history.undo/redo`.
+- **MCP (stdio):** `football-notes mcp` runs headless with no window. Every command is a tool, generated from the command schema. Commands that change the image return a PNG preview as MCP image content.
+- **HTTP:** `football-notes serve`, or the GUI with `--api <port>`, exposes the same commands as JSON over HTTP. An agent can then drive the open GUI live.
+- **CLI:** `football-notes render project.fnotes.json -o out.png`, and batch jobs.
+- MCP crate: `rmcp`. HTTP: `axum` on tokio, in its own thread.
+
+---
+
+## 10. GUI (Rune)
+
+- **Layout:**
+  - Left: tools (drawing types).
+  - Centre: viewport with zoom/pan.
+  - Right: inspector (style, layer, space, roll, lift, label template).
+  - Bottom: video timeline when a video is open.
+  - Panels: Players/Roster and Match.
+- **Viewport:** a `Pixels` element showing the core's composite (updated with `set_shared`), a `canvas` overlay for live drag previews, and the player cutout layer above the "under players" previews, so occlusion is visible while dragging.
+- **Interaction:** pointer positions map to image pixels (`SurfaceFit::source_point`), then to the pitch through the inverse homography. Hit-testing on drawings happens in core geometry.
+- **Rune risk controls:** pin one revision; keep all GUI code inside `apps/gui`; copy Rune's required `[patch.crates-io]` forks into the workspace; the core never depends on Rune's wgpu.
+
+---
+
+## 11. Milestones
+
+| # | Milestone | Done when |
+|---|---|---|
+| M0 | **Setup and gates** | Workspace skeleton, `models.toml`, `scripts/cut-samples.ps1` produces about 10 still frames and 3 short clips from the Match of the Day recording into `samples/`. **Rune proof of concept:** 1080p frames at 50 fps through `Pixels`, a dashed Bézier following the mouse, one HTTP call, one headless `--snap` test. **ort proof of concept:** a CUDA session runs on the RTX 5070 Ti. |
+| M1 | **Calibration** | PnLCalib exported to ONNX; Rust post-processing; the pitch template is drawn over the sample frames with low RMSE. `PitchNotFound` on close-ups. |
+| M2 | **Drawing and rendering** | Core annotation model and commands with undo; tiny-skia renderer for every v1 type; perspective arrows with roll and lift; PNG export; golden-image tests. |
+| M3 | **Players** | YOLO26-seg plus SAM 2.1 masks; player cutout layer; kit-colour team assignment with overrides. |
+| M4 | **API** | Command schema; MCP stdio server; HTTP server; CLI render. An agent can rebuild the Mbappé example markup from scratch. |
+| M5 | **GUI** | Full Rune editor on top of M1–M4: tools, inspector, video scrub, player picker. |
+| M6 | **Match data and labels** | TheAnalyst loader (lineups, kits, related files), roster paste parser, label templates, Google Fonts. |
+| M7 | **Web export** | Layered HTML/SVG bundle; Google Fonts; single-file option. |
+| v2 | **Video and events** | Tracking, follow-player drawings, runs, Opta shot/pass drawing, video export. |
+
+M1, M2 and M3 can be built in parallel once M0 is done.
+
+### M0 results (2026-12-13)
+
+- **Workspace:** the skeleton builds (`crates/*`, `apps/cli`). The proofs of concept are standalone workspaces under `poc/`.
+- **Samples:** `scripts/cut-samples.ps1` produced 10 wide-shot frames and 3 clips (Man City v Chelsea, Ipswich v Newcastle, Fulham v Brentford). One frame shows the BBC's own on-screen analysis graphics, kept as a style reference only.
+- **ort gate: passed.** Synthetic 540×960 heatmap network on the RTX 5070 Ti:
+  - DirectML: about 7–10 ms
+  - CUDA: about 8–10 ms (CUDA 13 and cuDNN 9 wheels in `.cuda/`, installed via uv)
+  - CPU: about 55 ms
+
+  The GPU timings include copying the 30 MB output back to the CPU.
+- **Rune gate: passed** (debug build):
+  - 1080p frames streamed at 50 fps through `Pixels::set_shared` used about 18% of one core and about 167 MB of memory.
+  - The dashed Bézier arrow and the ellipse overlay can be dragged.
+  - The HTTP call goes through `AppHandle::update`.
+  - The headless `--snap` test and `cargo test` pass.
+  - Windows debug builds need an 8 MiB main-thread stack.
+- Setup steps are in `docs/dev-setup.md`.
+
+### M1 progress (2026-12-13)
+
+- **Export:**
+  - `tools/export` is a uv project, using the PyTorch CPU build.
+  - `export_pnlcalib.py` writes `models/pnlcalib/pnlcalib_{kp,lines}.onnx`, about 252 MB each.
+  - Each model takes `image` [1,3,540,960] as RGB in 0..1 and outputs `heatmaps`, with the softmax built in.
+  - The ONNX outputs match PyTorch to within 7e-6.
+  - `reference_pnlcalib.py` runs the original pipeline and writes `samples/reference/pnlcalib/`.
+- **Rust code:**
+  - `core`:
+    - `pitch`: template, PnLCalib numbering, canonical frame.
+    - `homography`: normalized DLT and RANSAC.
+    - `camera`: pinhole camera, projection, initialization from a homography.
+    - `lm`: Levenberg–Marquardt solver.
+  - `vision`:
+    - `runtime`: provider order CUDA, then DirectML, then CPU; it finds `.cuda/` by itself.
+    - `pnlcalib`: preprocessing, peak decoding, keypoint completion.
+    - `calibrate`: the camera solver.
+  - `render::debug`: overlays.
+  - `football-notes calibrate <images> --out-dir <dir>`.
+- **Python vs Rust:** on all 11 test frames, Rust finds the same keypoint IDs as the Python reference. Positions are within one heatmap cell (4–6 px at 1080p); the resize filters differ slightly.
+- **Calibration results:**
+  - **Calibrated, overlay checked by eye:** 7 frames, with keypoint RMS 3.8–7.9 px at 1080p.
+  - **`PitchNotFound`:** the close-up; a steep high camera with no keypoints; the BBC analysis frame, whose solution is implausible; and ips-new-2800, which is off by 21 px. PnLCalib returns a wrong camera for the last two.
+- **Solver changes from PnLCalib:**
+  - The camera is initialized from a homography, with a sweep over focal lengths when the closed form fails.
+  - The sign of the homography is chosen so the camera ends up above the grass.
+  - Levenberg–Marquardt runs on focal length, rotation and position, then again with line residuals at weight 0.7. The line result is kept only if the point error stays reasonable.
+  - Plausibility checks: focal length, camera height, camera outside the pitch, and an error cap.
+- **Speed (RTX 5070 Ti, CUDA):** about 115 ms per frame for both networks plus decoding. The solve takes about 10 ms. The first frame pays about 1 s for warm-up.
+- **Roboflow pitch model: tried and dropped.**
+  - On every sample its overlays were worse than PnLCalib's.
+  - On the three frames PnLCalib rejects it gave confident but wrong cameras, for example reading the penalty arc as the centre circle.
+  - It is not supported, and all its code was removed. Frames PnLCalib cannot calibrate return `PitchNotFound`.
+- **M1 is done.**
+
+### M2 results (2026-12-13)
+
+- **Core model** (`crates/core`):
+  - `style`: colours as `#RRGGBB[AA]`, outline, font, shadow, fill. Every field has a default.
+  - `annotation`: the eight v1 types, each with `space` (`pitch` in metres, `screen` in pixels), `layer` and `hidden`. Pitch points use the canonical frame: centre spot at the origin, metres.
+  - `document`: the `*.fnotes.json` project (media, pitch size, calibration, annotations, theme), with load/save and a format version.
+  - `command`: one tagged JSON command enum (add, update by JSON merge patch, replace, delete, reorder, clear, set calibration/media/pitch/theme, list, get, undo, redo). `Session` validates each command, rolls back on error, and keeps up to 200 undo snapshots. This enum becomes the API surface in M4.
+  - `curve`: Bézier and polyline paths resampled by arc length, slices, dashes, waves.
+- **Renderer** (`crates/render`):
+  - `flatten`: projects each drawing through the camera into flat 2D primitives (fills, strokes, text, dim). The same primitives will feed the SVG export in M7.
+  - Arrows: a ribbon of real width in metres; optional taper and tail fade; dashes and waves sized from the shaft width in pitch space; lift as a 4t(1−t) height bump, with the shadow left on the grass.
+  - Roll turns the whole arrow, shaft and head together, about its centreline: 0° lies on the grass, 90° stands upright like a banner. An upright head on a flat shaft looked like a sail, so the roll was moved from the head to the arrow.
+  - A head pointing away from the camera is foreshortened into a sliver. It is made longer on the grass, up to 2.5×, until it looks at least 0.8 times as long as it is wide.
+  - `occlusion`: without a player mask, a grass key makes one. The grass colour is learned from the pitch area, and anything else on the pitch (players, ball, goal frame, boards, graphics) hides `under_players` drawings. White markings near the projected pitch lines count as grass, so drawings are not cut by the lines. It fails on kits the colour of the grass; the M3 masks will replace or refine it.
+  - `raster`: tiny-skia painting with blurred shadows and glows, the layer stack (frame, under players, player cutout from an optional mask, over players, top), and per-drawing opacity.
+  - `text`: system fonts through fontdb and rustybuzz, drawn as outlines. The same outlines are projected for text painted on the grass.
+  - About 100 ms to render a 1080p frame, PNG read and write included.
+- **CLI:**
+  - `calibrate … --project-dir <dir>` writes a project per calibrated frame.
+  - `apply <project> <commands.json>` runs a command or a list of them.
+  - `render <project> -o out.png` writes the PNG. Occlusion comes from the grass key by default; `--mask players.png` overrides it, `--no-occlusion` turns it off, and `--save-mask` writes out the mask that was used.
+  - `locate <project> x,y …` turns image pixels into pitch metres.
+- **Tests:** 19 core tests, 6 unit tests (geometry and grass key), and 7 golden-image tests on synthetic scenes (`crates/render/tests/golden/`): arrows, shapes, spotlight, under-players with a mask, automatic occlusion, labels, and uncalibrated input. The label test runs only where Segoe UI is installed. `UPDATE_GOLDEN=1` regenerates the images.
+- **Checked by eye:** demo markups on three calibrated sample frames (mci-che-0520, ful-bre-3420, ips-new-2355) follow the pitch perspective.
+- **Not in M2:** model-based player masks (M3), Google Fonts (M6), SVG and HTML export (M7). The `anchor` property comes with player detection.
+- **M2 is done.**
+
+### M3 results (2026-12-13)
+
+- **Models** (sources, sizes and hashes in `models.toml`):
+  - YOLO26l-seg (Ultralytics, AGPL-3.0), exported by `tools/export/export_yolo.py` at 1280×736, a letterboxed 16:9 frame. With `nms=False` the export keeps YOLO26's NMS-free one-to-one head; the output is the top 1000 rows `[x1, y1, x2, y2, score, class, 32 mask coefficients]`. The Rust boxes match Ultralytics' own predictions.
+  - SAM 2.1 tiny (Meta, Apache-2.0), exported by `tools/export/export_sam2.py` as an encoder and a batched box-prompt decoder. The ONNX masks match PyTorch at IoU 0.994–0.997.
+- **Detection** (`vision::players`):
+  - Keeps people (score ≥ 0.25) and the single best ball. People whose feet are more than 4 m outside the pitch lines are dropped.
+  - Occasional duplicate boxes from the NMS-free head are merged.
+  - Each box prompts SAM on one of two 1080×1080 tiles, so distant players keep their detail. The largest blob is kept. YOLO's mask is the fallback when SAM is unsure or missing.
+  - The foot point is the bottom of the mask, and it is projected onto the pitch.
+  - About 140 ms per 1080p frame on the RTX 5070 Ti for both models. The first frame pays about 1 s for warm-up.
+- **Occlusion** (`render::occlusion`):
+  - `Occlusion::Auto` uses the player masks together with the grass key.
+  - At the rim of a mask only non-grass pixels count, so a loose mask leaves no halo. Inside, the mask counts whole, so a keeper in a grass-green kit is still in front.
+  - The project setting `occlusion` can be `auto`, `players`, `grass_key` or `none`.
+- **Teams** (`vision::teams`):
+  - The shirt colour is the median Lab colour of the mask's torso band (rows 15–55%), leaving out grass and near-black pixels. When the torso holds two very different colours (an overlapping player), the larger cluster wins.
+  - **Without kit data:** shirts are grouped bottom-up by CIEDE2000, average linkage, merged until groups differ by more than 16 ΔE. The two largest groups become teams `a` and `b`, with measured kit colours. Everyone else is `Other`: keepers, referees, assistants, staff.
+  - The sample measurements back this up: teammates sit 2–14 ΔE apart, referees about 20 from the nearest team, keepers 25 or more.
+  - **With kit data** (`set_teams`; filled from TheAnalyst in M6): nearest kit colour, refitted to the frame over three rounds. Goalkeeper kits are matched separately. Anyone further than 20 ΔE from every kit is `Other`.
+  - `assign_player` fixes a team or role by hand and locks it. A locked detection survives a new `detect` run when it overlaps a new box (IoU > 0.5), and it decides which group gets its team id.
+  - `margin` records how clearly a shirt matched.
+- **Core:**
+  - `players` adds `Detection`, run-length `Mask`, `Team`, `Role` and `Occlusion`.
+  - `colorspace` adds HSV, Lab, CIEDE2000 (checked against the Sharma et al. reference pairs) and the learned grass colour.
+  - New commands: `set_detections`, `set_teams`, `assign_player`, `delete_detection`, `clear_detections`, `set_occlusion`, `list_detections`.
+- **CLI:** `detect <projects> [--no-sam] [--overlay-dir dir]` writes detections and teams into each project and prints a summary. `render` uses the project's occlusion setting.
+- **Checked by eye on 8 calibrated frames:**
+  - Teams are right on all of them.
+  - Keepers and referees come out as `Other`.
+  - Masks are tight.
+  - In the demo, the dashed run goes behind Chelsea's #34, and the green-shirted keeper stands in front of the shaded box.
+  - Remaining mistakes: players overlapping in a defensive wall can get mixed masks and land in `Other`. Fix those with `assign_player`.
+- **Tests:** 24 core, 10 vision, 6 render unit tests, and 8 golden images. The new golden is `player_masks`: a green-kit keeper, and a loose mask with no halo.
+- **Not done:** a tiled second pass for small balls. Goalkeepers are only named `Goalkeeper` when kit data has goalkeeper colours (M6); until then they are `Other`.
+- **M3 is done.**
+
+### M4 results (2026-12-13)
+
+- **One command surface.**
+  - New crate `crates/api` holds the open project, the models (loaded on first use), fonts and the frame behind a single `App::call(name, args)`. MCP, HTTP and the CLI's `apply`/`detect` all go through it; the GUI will too.
+  - The 22 document commands (`core::Command`) are joined by 9 app commands: `new_project`, `open_project`, `save_project`, `project_info`, `calibrate`, `detect_players`, `render`, `pixel_to_pitch`, `pitch_to_pixel`.
+- **Schema.**
+  - Every core type derives `schemars::JsonSchema`. `catalog` splits the command enums into one tool per variant, each with its description and only the `$defs` it uses.
+  - A unit test lists all 31 commands, so a new command can't go missing from the API.
+- **MCP** (`football-notes mcp`, rmcp 3.13, stdio):
+  - Server instructions explain the workflow, the coordinates and example drawings.
+  - Tools carry read-only hints.
+  - Changes return a JPEG preview as image content. `detect_players` previews write each player's id above them, so an agent can tell who is who.
+  - A mistake comes back as a readable tool error, and the project is unchanged.
+- **HTTP** (`football-notes serve`, axum, localhost only):
+  - `/api` (list, call one, all-or-nothing batch, `render.png`, `preview.jpg`) and MCP over streamable HTTP at `/mcp`, on the same project.
+  - Requests for other host names or from foreign web origins get 403.
+- **Undo and saving:**
+  - `detect_players` and `calibrate` are single undo steps (`set_detections` can now carry the teams).
+  - Changes stay in memory until `save_project`. Opening another project with unsaved changes is refused unless `discard_changes` is set.
+- **Done criterion:** a scripted MCP client rebuilt the "(10) K. Mbappé" markup from a bare frame: `new_project` → `detect_players` → ring, label, run, lofted pass → `render` → `save_project`. The integration test `apps/cli/tests/mcp.rs` does the same against the real binary on a synthetic frame.
+- **Labels:** the default label is now the broadcast style of the reference image: plain text on a thin underline in the drawing colour, with a leader from the edge of the player's ring (`gap`, default 1.1 m). The old filled box is `"frame": "box"`. The default offset puts the label below and to the side of the player.
+- **Arrow width:** documented in the schema and the agent instructions: `style.width` (about 0.15 m narrow, 0.35 normal, 0.6 wide), with the head scaling along; `head.length`/`head.width` resize the head; `head.length: 0` removes it.
+- **Team fixes found along the way:**
+  - Shirts are sampled from the chest (the middle half of each torso row), not the arms.
+  - Grass-hued pixels much brighter than the grass count as shirt, not grass. Lime referee kits were being keyed out, which put referees into a team.
+- **Tests:** 24 core, 10 vision, 6 render unit, 8 golden, 2 API unit, 2 HTTP integration, 1 MCP end-to-end. Clippy is clean.
+- **Not done:** provider coordinate systems (Opta, StatsBomb, …) need verified marking tables and come with match data in M6.
+- **M4 is done.**
+
+---
+
+## 12. Licensing and credits
+
+- **Project:** AGPL-3.0-or-later.
+- **PnLCalib:** weights CC BY 4.0 (credit: Gutiérrez-Pérez & Agudo, arXiv:2404.08401). Code GPL-2.0-or-later, which is AGPL-compatible. The post-processing is reimplemented in Rust, not copied.
+- **Ultralytics YOLO26:** AGPL-3.0.
+- **SAM 2.1:** Apache-2.0. **MobileSAM:** Apache-2.0.
+- **Fonts:** Google Fonts (OFL/Apache), loaded and cached at runtime.
+- **Not used:** RF-DETR PML-licensed sizes, SAM 3 (custom licence), BroadTrack (non-commercial), the Sportlight 2023 code (no licence), SoccerMaster (code has no licence yet; on the watch list).
+- **Test footage:** broadcast clips are never committed. For CI, look for openly licensed footage.
+
+---
+
+## 13. Risks and open items
+
+| Risk / item | Mitigation |
+|---|---|
+| Rune API churn (thousands of commits a month, one main author) | Pin a revision, thin GUI crate, M0 proof of concept as a go/no-go gate, gpui as plan B. |
+| `ort` and CUDA on Blackwell (needs CUDA 12.8+) | Check in M0; DirectML fallback. |
+| PnLCalib speed (CPU post-processing) and Rust port effort | Profile in M1; port step by step, testing against the Python reference outputs. |
+| Calibration on frames with few lines | Quality gate; reuse the camera position across a clip (v1.1). |
+| Distant players and ball detection with stock YOLO | Tiled ball pass; manual ball placement; fine-tune in v2. |
+| Opta goal-mouth constants and provider marking definitions | Verify against the documentation before v2. |
