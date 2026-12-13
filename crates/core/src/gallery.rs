@@ -105,11 +105,14 @@ pub struct ExportSettings {
     pub quality: u8,
     /// Output folder, relative to the gallery file's folder when not absolute.
     pub dir: String,
+    /// Also write each entry's web page (layers, live text) under `web/`, and `article-web.html`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub web: bool,
 }
 
 impl Default for ExportSettings {
     fn default() -> Self {
-        ExportSettings { format: ImageFormat::Png, max_width: None, quality: 90, dir: "export".into() }
+        ExportSettings { format: ImageFormat::Png, max_width: None, quality: 90, dir: "export".into(), web: false }
     }
 }
 

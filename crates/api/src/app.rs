@@ -146,6 +146,29 @@ pub enum AppCommand {
         #[serde(default)]
         style: Option<Value>,
     },
+    /// Writes the picture for the web: a folder with `index.html` that stacks the frame, the
+    /// drawings under the players (`under.svg`), the players cut out (`cutout.webp`) and the
+    /// drawings over them (`over.svg`). Labels stay real text in their font (Google Fonts are
+    /// linked). `single_file` writes one HTML file with everything inside (fonts embedded).
+    /// `path` defaults to `<project>-web/` (or `<project>.html`) next to the project.
+    ExportWeb {
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        single_file: bool,
+        /// `text` (searchable, the browser draws the letters) or `outlines` (exactly the PNG's
+        /// letters).
+        #[serde(default)]
+        text: football_notes_render::svg::TextMode,
+        /// The frame image's format (default jpeg; webp is lossless).
+        #[serde(default)]
+        format: Option<football_notes_core::gallery::ImageFormat>,
+        /// Scale the frame image down to this width; the drawings stay sharp at any size.
+        #[serde(default)]
+        max_width: Option<u32>,
+        #[serde(default)]
+        title: Option<String>,
+    },
     /// Downloads a Google Fonts family (e.g. "Barlow Condensed") into the font cache now.
     /// Not needed before use: naming a family in a style downloads it when first drawn.
     InstallFont { family: String },
@@ -498,6 +521,7 @@ impl App {
             AppCommand::SetRoster { side, players, name, code, kit, scope } => self.set_roster(side, name, code, kit, players, scope),
             AppCommand::LabelPlayer { id, template, text, style } => self.label_player(&id, template, text, style),
             AppCommand::InstallFont { family } => self.install_font(&family),
+            AppCommand::ExportWeb { path, single_file, text, format, max_width, title } => self.export_web(path, single_file, text, format, max_width, title),
             AppCommand::ListFonts => self.list_fonts(),
         }
     }
@@ -538,7 +562,7 @@ impl App {
     }
 
     /// The project's frame, loaded once and kept.
-    fn frame(&mut self) -> Result<&RgbaImage, ApiError> {
+    pub(crate) fn frame(&mut self) -> Result<&RgbaImage, ApiError> {
         let media = self.session.doc.media.as_ref().ok_or_else(|| invalid("the project has no frame: start with new_project"))?;
         if media.kind == MediaKind::Video {
             return Err(invalid("video frames are not supported yet; export the frame as an image"));
@@ -636,6 +660,48 @@ impl App {
     }
 
     /// The frame alone, without drawings.
+    fn export_web(
+        &mut self,
+        path: Option<String>,
+        single_file: bool,
+        text: football_notes_render::svg::TextMode,
+        format: Option<football_notes_core::gallery::ImageFormat>,
+        max_width: Option<u32>,
+        title: Option<String>,
+    ) -> Result<Output, ApiError> {
+        let single = single_file || path.as_deref().is_some_and(|p| p.to_lowercase().ends_with(".html") || p.to_lowercase().ends_with(".htm"));
+        let base = self.project.clone().or_else(|| self.media_path()).ok_or_else(|| invalid("the project has no frame: start with new_project"))?;
+        let stem = base.file_name().and_then(|n| n.to_str()).unwrap_or("picture").trim_end_matches(".json").trim_end_matches(".fnotes").to_string();
+        let stem = std::path::Path::new(&stem).file_stem().and_then(|s| s.to_str()).unwrap_or("picture").to_string();
+        let out = match path {
+            Some(p) => absolute(Path::new(&p)),
+            None if single => base.with_file_name(format!("{stem}.html")),
+            None => base.with_file_name(format!("{stem}-web")),
+        };
+        // A gallery entry brings its caption and alt text.
+        let (mut alt, mut caption) = (String::new(), String::new());
+        if let (Some(id), Some(g)) = (self.current_entry(), &self.gallery)
+            && let Some(e) = g.session.gallery.entries.iter().find(|e| e.id == id)
+        {
+            (alt, caption) = (e.alt.clone(), e.caption.clone());
+        }
+        let title = title.unwrap_or_else(|| stem.clone());
+        let opts = crate::web::WebOptions { text, format: format.unwrap_or(football_notes_core::gallery::ImageFormat::Jpeg), max_width, ..Default::default() };
+        let parts = self.web_parts(&opts)?;
+        let written = if single { crate::web::write_single(self, &parts, &out, &title, &alt, &caption)? } else { crate::web::write_bundle(&parts, &out, &title, &alt, &caption)? };
+        let mut value = json!({
+            "path": out.display().to_string(),
+            "files": written.files.iter().map(|f| f.display().to_string()).collect::<Vec<_>>(),
+            "written": written.changed,
+            "fonts": parts.fonts().iter().map(|(f, w, i)| json!({"family": f, "weight": w, "italic": i, "google": crate::fonts::cached_faces(f).is_some()})).collect::<Vec<_>>(),
+            "cutout": parts.cutout.is_some(),
+        });
+        if !parts.skipped.is_empty() {
+            value["skipped"] = json!(parts.skipped);
+        }
+        Ok(Output { value, image: None })
+    }
+
     pub(crate) fn frame_rgb(&mut self) -> Result<image::RgbImage, ApiError> {
         Ok(image::DynamicImage::ImageRgba8(self.frame()?.clone()).to_rgb8())
     }
@@ -647,7 +713,7 @@ impl App {
 
     /// Before drawing `doc`: every font family its drawings (and the house style) name is
     /// loaded, from the cache or downloaded from Google Fonts.
-    fn ensure_fonts(&mut self, doc: Option<&Document>) {
+    pub(crate) fn ensure_fonts(&mut self, doc: Option<&Document>) {
         let mut families = std::collections::BTreeSet::new();
         let anns = serde_json::to_value(&doc.unwrap_or(&self.session.doc).annotations).unwrap_or_default();
         crate::fonts::families_in(&anns, &mut families);

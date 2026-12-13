@@ -77,6 +77,15 @@ impl Fonts {
         self.db.faces().any(|f| f.families.iter().any(|(n, _)| n.eq_ignore_ascii_case(family)))
     }
 
+    /// The font file a family/weight/style draws with, when that family itself is loaded (not a
+    /// fallback): for embedding in a web page.
+    pub fn exact_face(&mut self, font: &Font) -> Option<Arc<Vec<u8>>> {
+        if !self.has_family(&font.family) {
+            return None;
+        }
+        self.face(font).map(|(data, _)| data)
+    }
+
     pub fn has_any(&self) -> bool {
         self.db.faces().next().is_some()
     }

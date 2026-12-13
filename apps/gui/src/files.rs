@@ -103,7 +103,8 @@ pub fn save(g: &mut Gui) {
     }
 }
 
-/// Exports the gallery (numbered images and the article), or the frame as a PNG.
+/// Exports the gallery (numbered images and the article), or the frame as a PNG, or as a web
+/// page (one `.html` file with the layers, live text and fonts inside).
 pub fn export(g: &mut Gui, tx: &mut Tx) {
     if g.gallery.is_some() {
         g.exec("export_gallery", json!({}), None);
@@ -116,8 +117,9 @@ pub fn export(g: &mut Gui, tx: &mut Tx) {
         .and_then(|p| Path::new(p).file_name())
         .map(|n| n.to_string_lossy().replace(".fnotes.json", ".png"))
         .unwrap_or_else(|| "frame.png".into());
-    let opts = FileDialogOptions { file_name: Some(name), ..FileDialogOptions::new() }.filter("PNG image", &["png"]);
+    let opts = FileDialogOptions { file_name: Some(name), ..FileDialogOptions::new() }.filter("PNG image", &["png"]).filter("Web page (layers, live text)", &["html"]);
     tx.save_file(opts, |g: &mut Gui, r, _: &mut Tx| match r {
+        Ok(Some(p)) if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm")) => g.exec("export_web", json!({"path": p, "single_file": true}), None),
         Ok(Some(p)) => g.exec("render", json!({"path": p, "max_width": 0}), None),
         Ok(None) => {}
         Err(e) => g.error = Some(format!("export: {e}")),

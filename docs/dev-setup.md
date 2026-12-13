@@ -188,6 +188,18 @@ A gallery is a folder holding all the screenshots of one article: `<folder>.fnot
 
 The export folder (default `export/` inside the gallery) gets `01-<slug>.jpg`, … in gallery order, `article.md` and `article.html` with each picture's alt text and caption, and `contact-sheet.png` for a quick review. Unchanged files are left alone. `add_entry` with `video` and `time` needs `ffmpeg` on PATH.
 
+## Web export
+
+A picture can go to the web as layers instead of one flat image, so the labels stay text (searchable, crisp at any zoom, in the same Google Font) and the drawings scale with the page:
+
+```powershell
+.\target\release\football-notes.exe export-web samples\projects\motd1212-ful-bre-3720.fnotes.json -o out\web
+.\target\release\football-notes.exe export-web samples\projects\motd1212-ful-bre-3720.fnotes.json -o out\picture.html
+.\target\release\football-notes.exe export-gallery path\to\article --web
+```
+
+The folder form writes `index.html`, the frame, `under.svg`, `cutout.webp` (players in front of under-player drawings) and `over.svg`; copy the `<figure>` and the `.fn-*` style rules from `index.html` into a post. A `.html` output is one file with the images and Google fonts inside. `--outlines` turns labels into shapes when the exact PNG letters matter more than live text. In the GUI, Export… → "Web page"; in the gallery view, "+ web pages".
+
 ## Match data, names and fonts
 
 - **TheAnalyst (Opta) files:** load any `theanalyst_<matchId>_*.json` (GUI: Match → Load match file…, API: `load_match`). The other files of the match are found in the same folder; `_match.json` gives the line-ups and `_matchstats.json` the kit colours. The frame's teams become home and away and the found players are sorted into them by shirt colour.

@@ -12,6 +12,8 @@ fontdb = { workspace = true }
 image = { workspace = true }
 nalgebra = { workspace = true }
 rustybuzz = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
 tiny-skia = { workspace = true }
 
 [dev-dependencies]

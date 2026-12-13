@@ -116,6 +116,87 @@ pub fn parse_metadata(text: &str) -> (Option<String>, Vec<String>) {
     (name, files)
 }
 
+/// What a downloaded family offers: (italic, weight) faces, and the weight axis of a variable font.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Faces {
+    pub name: String,
+    pub faces: Vec<(bool, u16)>,
+    pub wght: Option<(u16, u16)>,
+}
+
+pub fn parse_faces(text: &str) -> Faces {
+    let mut out = Faces::default();
+    let (mut style, mut weight, mut tag, mut min) = (None::<bool>, None::<u16>, None::<String>, None::<f32>);
+    for line in text.lines() {
+        let t = line.trim();
+        let Some((k, v)) = t.split_once(':') else {
+            if t == "}" {
+                if let (Some(s), Some(w)) = (style.take(), weight.take()) {
+                    out.faces.push((s, w));
+                }
+                tag = None;
+                min = None;
+            }
+            continue;
+        };
+        let v = v.trim().trim_matches('"');
+        match k.trim() {
+            "name" if out.name.is_empty() && !line.starts_with(' ') => out.name = v.to_string(),
+            "style" => style = Some(v == "italic"),
+            "weight" => weight = v.parse().ok(),
+            "tag" => tag = Some(v.to_string()),
+            "min_value" => min = v.parse().ok(),
+            "max_value" if tag.as_deref() == Some("wght") => {
+                if let (Some(lo), Ok(hi)) = (min, v.parse::<f32>()) {
+                    out.wght = Some((lo as u16, hi as u16));
+                }
+            }
+            _ => {}
+        }
+    }
+    out.faces.sort();
+    out.faces.dedup();
+    out
+}
+
+/// The faces of a family downloaded into the cache (`None`: not a downloaded Google Font).
+pub fn cached_faces(family: &str) -> Option<Faces> {
+    let text = std::fs::read_to_string(cache_dir().join(slug(family)).join("METADATA.pb")).ok()?;
+    Some(parse_faces(&text))
+}
+
+/// A Google Fonts stylesheet URL for one family, asking for faces it has: the used weights (the
+/// nearest it offers, or the axis range of a variable font).
+pub fn css_url(f: &Faces, used: &[(bool, u16)]) -> String {
+    let italic = used.iter().any(|u| u.0) && f.faces.iter().any(|x| x.0);
+    let mut tuples: Vec<(bool, String)> = Vec::new();
+    for ital in [false, true] {
+        if ital && !italic {
+            continue;
+        }
+        match f.wght {
+            Some((lo, hi)) => tuples.push((ital, format!("{lo}..{hi}"))),
+            None => {
+                for u in used.iter().filter(|u| u.0 == ital || !italic) {
+                    let have: Vec<u16> = f.faces.iter().filter(|x| x.0 == ital).map(|x| x.1).collect();
+                    if let Some(w) = have.iter().min_by_key(|w| (**w as i32 - u.1 as i32).abs()) {
+                        tuples.push((ital, w.to_string()));
+                    }
+                }
+            }
+        }
+    }
+    tuples.sort_by_key(|(i, w)| (*i, w.split("..").next().and_then(|x| x.parse::<u16>().ok()).unwrap_or(0)));
+    tuples.dedup();
+    let family = f.name.replace(' ', "+");
+    let spec = if italic {
+        format!("ital,wght@{}", tuples.iter().map(|(i, w)| format!("{},{w}", *i as u8)).collect::<Vec<_>>().join(";"))
+    } else {
+        format!("wght@{}", tuples.iter().map(|(_, w)| w.clone()).collect::<Vec<_>>().join(";"))
+    };
+    format!("https://fonts.googleapis.com/css2?family={family}:{spec}&display=swap")
+}
+
 fn agent() -> ureq::Agent {
     let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).build();
     ureq::Agent::config_builder().tls_config(tls).timeout_global(Some(Duration::from_secs(60))).http_status_as_error(false).build().into()
@@ -209,6 +290,18 @@ mod tests {
         assert_eq!(slug("Barlow Condensed"), "barlowcondensed");
         assert_eq!(slug("M PLUS 1p"), "mplus1p");
         assert_eq!(url_path("Inter[opsz,wght].ttf"), "Inter%5Bopsz,wght%5D.ttf");
+    }
+
+    #[test]
+    fn stylesheet_urls() {
+        let stat = parse_faces("name: \"Bebas Neue\"\nfonts {\n  name: \"Bebas Neue\"\n  style: \"normal\"\n  weight: 400\n  filename: \"BebasNeue-Regular.ttf\"\n}\n");
+        assert_eq!(stat.faces, [(false, 400)]);
+        assert_eq!(css_url(&stat, &[(false, 700)]), "https://fonts.googleapis.com/css2?family=Bebas+Neue:wght@400&display=swap", "a weight it has");
+        let var = parse_faces("name: \"Oswald\"\nfonts {\n  name: \"Oswald\"\n  style: \"normal\"\n  weight: 400\n  filename: \"Oswald[wght].ttf\"\n}\naxes {\n  tag: \"wght\"\n  min_value: 200.0\n  max_value: 700.0\n}\n");
+        assert_eq!(var.wght, Some((200, 700)));
+        assert_eq!(css_url(&var, &[(false, 700), (false, 400)]), "https://fonts.googleapis.com/css2?family=Oswald:wght@200..700&display=swap");
+        let both = Faces { name: "Barlow Condensed".into(), faces: vec![(false, 400), (false, 700), (true, 400), (true, 700)], wght: None };
+        assert_eq!(css_url(&both, &[(false, 700), (true, 400)]), "https://fonts.googleapis.com/css2?family=Barlow+Condensed:ital,wght@0,700;1,400&display=swap");
     }
 
     /// Downloads a real family; run with `cargo test -p football-notes-api -- --ignored`.

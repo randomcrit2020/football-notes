@@ -20,9 +20,11 @@ struct Exported {
     file: String,
     size: (u32, u32),
     thumb: RgbaImage,
+    /// The entry's live figure for `article-web.html`, and the fonts it uses.
+    web: Option<(String, std::collections::BTreeSet<football_notes_render::svg::FontUse>)>,
 }
 
-pub(crate) fn export_gallery(app: &mut App, wanted: &[String], dir: Option<String>, format: Option<ImageFormat>, max_width: Option<u32>) -> Result<Output, ApiError> {
+pub(crate) fn export_gallery(app: &mut App, wanted: &[String], dir: Option<String>, format: Option<ImageFormat>, max_width: Option<u32>, web: Option<bool>) -> Result<Output, ApiError> {
     let g = app.gal()?;
     let mut settings = g.session.gallery.export.clone();
     if let Some(d) = dir {
@@ -33,6 +35,9 @@ pub(crate) fn export_gallery(app: &mut App, wanted: &[String], dir: Option<Strin
     }
     if max_width.is_some() {
         settings.max_width = max_width;
+    }
+    if let Some(w) = web {
+        settings.web = w;
     }
     let out_dir = g.resolve(&settings.dir);
     let title = g.session.gallery.title.clone();
@@ -52,7 +57,19 @@ pub(crate) fn export_gallery(app: &mut App, wanted: &[String], dir: Option<Strin
         let file = format!("{number:0digits$}-{}.{}", entry.slug, settings.format.extension());
         let written = write_if_changed(&out_dir.join(&file), &bytes)?;
         let thumb = scale_to(&rendered.image, Some(THUMB_WIDTH));
-        Ok((Exported { number, entry, file, size: img.dimensions(), thumb }, written, skipped))
+        let mut web = None;
+        let mut written = written;
+        if settings.web {
+            // The web page uses a photo format for the frame; PNG stays PNG.
+            let format = if settings.format == ImageFormat::Png { ImageFormat::Jpeg } else { settings.format };
+            let opts = crate::web::WebOptions { format, quality: settings.quality, max_width: settings.max_width, ..Default::default() };
+            let parts = app.web_parts(&opts)?;
+            let name = format!("{number:0digits$}-{}", entry.slug);
+            let w = crate::web::write_bundle(&parts, &out_dir.join("web").join(&name), &entry.caption, &entry.alt, &entry.caption)?;
+            written |= w.changed;
+            web = Some((crate::web::figure_html(&parts, &entry.slug, Some(&format!("web/{name}/")), &entry.alt, &entry.caption), parts.fonts()));
+        }
+        Ok((Exported { number, entry, file, size: img.dimensions(), thumb, web }, written, skipped))
     })?;
 
     let mut files = Vec::new();
@@ -83,6 +100,14 @@ pub(crate) fn export_gallery(app: &mut App, wanted: &[String], dir: Option<Strin
         let cs = write_if_changed(&out_dir.join("contact-sheet.png"), &png.into_inner())?;
         value["article"] = json!({"markdown": out_dir.join("article.md").display().to_string(), "html": out_dir.join("article.html").display().to_string(), "written": md || html});
         value["contact_sheet"] = json!({"file": out_dir.join("contact-sheet.png").display().to_string(), "written": cs});
+        if done.iter().all(|e| e.web.is_some()) && settings.web {
+            let fonts: std::collections::BTreeSet<_> = done.iter().flat_map(|e| e.web.as_ref().expect("checked").1.iter().cloned()).collect();
+            let figures: Vec<String> = done.iter().map(|e| e.web.as_ref().expect("checked").0.clone()).collect();
+            let page = crate::web::page_html(&title, &crate::web::links_head(&crate::web::font_links(&fonts)), &figures);
+            let w = write_if_changed(&out_dir.join("article-web.html"), page.as_bytes())?;
+            value["article"]["web"] = json!(out_dir.join("article-web.html").display().to_string());
+            value["article"]["written"] = json!(value["article"]["written"].as_bool().unwrap_or(false) || w);
+        }
     } else if !whole {
         value["note"] = json!("article and contact sheet are written only when the whole gallery is exported");
     }
@@ -95,7 +120,7 @@ pub(crate) fn export_gallery(app: &mut App, wanted: &[String], dir: Option<Strin
     Ok(Output { value, image })
 }
 
-fn scale_to(img: &RgbaImage, max_width: Option<u32>) -> RgbaImage {
+pub(crate) fn scale_to(img: &RgbaImage, max_width: Option<u32>) -> RgbaImage {
     match max_width {
         Some(w) if w > 0 && img.width() > w => {
             let h = (img.height() as f64 * w as f64 / img.width() as f64).round().max(1.0) as u32;
@@ -105,7 +130,7 @@ fn scale_to(img: &RgbaImage, max_width: Option<u32>) -> RgbaImage {
     }
 }
 
-fn encode(img: &RgbaImage, format: ImageFormat, quality: u8) -> Result<Vec<u8>, ApiError> {
+pub(crate) fn encode(img: &RgbaImage, format: ImageFormat, quality: u8) -> Result<Vec<u8>, ApiError> {
     let mut out = std::io::Cursor::new(Vec::new());
     let rgb = image::DynamicImage::ImageRgba8(img.clone()).to_rgb8();
     match format {
@@ -117,7 +142,7 @@ fn encode(img: &RgbaImage, format: ImageFormat, quality: u8) -> Result<Vec<u8>, 
 }
 
 /// Writes `bytes` unless the file already holds exactly them; true when written.
-fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<bool, ApiError> {
+pub(crate) fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<bool, ApiError> {
     if std::fs::read(path).is_ok_and(|old| old == bytes) {
         return Ok(false);
     }
@@ -141,7 +166,7 @@ fn article_md(title: &str, done: &[Exported]) -> String {
     s
 }
 
-fn esc(s: &str) -> String {
+pub(crate) fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 

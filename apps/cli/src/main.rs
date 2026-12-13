@@ -102,6 +102,28 @@ enum Command {
         /// Scale wider images down to this width.
         #[arg(long)]
         max_width: Option<u32>,
+        /// Also write each picture as a web page (layers, live text) and article-web.html.
+        #[arg(long)]
+        web: bool,
+    },
+    /// Write a project as a web page: the frame, SVG drawing layers, the players cut out, and
+    /// labels as real text in their Google Font. A `.html` output is one self-contained file.
+    ExportWeb {
+        project: PathBuf,
+        /// A folder (default `<project>-web/`) or a `.html` file.
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Labels as glyph outlines (exactly the PNG's letters) instead of text.
+        #[arg(long)]
+        outlines: bool,
+        /// Frame image format: jpeg (default), webp (lossless) or png.
+        #[arg(long)]
+        format: Option<String>,
+        /// Scale the frame image down to this width (the drawings stay sharp).
+        #[arg(long)]
+        max_width: Option<u32>,
+        #[arg(long)]
+        title: Option<String>,
     },
     /// Render a project's drawings over its frame to a PNG.
     Render {
@@ -194,7 +216,29 @@ fn main() -> Result<()> {
             let app = shared(models.config(&cuda_dirs, preview_width), project.as_deref())?;
             tokio::runtime::Runtime::new()?.block_on(football_notes_api::http::serve(app, port))
         }
-        Command::ExportGallery { gallery, dir, format, max_width } => {
+        Command::ExportWeb { project, output, outlines, format, max_width, title } => {
+            let mut app = App::new(football_notes_api::Config { models: PathBuf::from("models"), providers: &[], preview_width: 0 });
+            let fail = |e: football_notes_api::ApiError| anyhow::anyhow!(e.message);
+            app.call("open_project", serde_json::json!({"path": project}), false).map_err(fail)?;
+            let mut args = serde_json::json!({"text": if outlines { "outlines" } else { "text" }});
+            for (k, v) in [("path", output.map(|p| serde_json::json!(p))), ("format", format.map(|f| serde_json::json!(f.to_ascii_lowercase()))), ("max_width", max_width.map(|w| serde_json::json!(w))), ("title", title.map(|t| serde_json::json!(t)))] {
+                if let Some(v) = v {
+                    args[k] = v;
+                }
+            }
+            let out = app.call("export_web", args, false).map_err(fail)?.value;
+            for f in out["files"].as_array().into_iter().flatten() {
+                println!("{} {}", if out["written"] == true { "wrote    " } else { "unchanged" }, f.as_str().unwrap_or_default());
+            }
+            for f in out["fonts"].as_array().into_iter().flatten() {
+                println!("font: {} {}{}", f["family"].as_str().unwrap_or_default(), f["weight"], if f["google"] == true { " (Google Fonts)" } else { " (installed: readers need it too)" });
+            }
+            for s in out["skipped"].as_array().into_iter().flatten() {
+                eprintln!("  skipped drawing {}: {}", s["id"].as_str().unwrap_or("?"), s["reason"].as_str().unwrap_or(""));
+            }
+            Ok(())
+        }
+        Command::ExportGallery { gallery, dir, format, max_width, web } => {
             let mut app = App::new(football_notes_api::Config { models: PathBuf::from("models"), providers: &[], preview_width: 0 });
             let fail = |e: football_notes_api::ApiError| anyhow::anyhow!(e.message);
             app.call("open_gallery", serde_json::json!({"path": gallery}), false).map_err(fail)?;
@@ -207,6 +251,9 @@ fn main() -> Result<()> {
             }
             if let Some(w) = max_width {
                 args["max_width"] = serde_json::json!(w);
+            }
+            if web {
+                args["web"] = serde_json::json!(true);
             }
             let out = app.call("export_gallery", args, false).map_err(fail)?.value;
             let mut errors = 0;
@@ -227,6 +274,9 @@ fn main() -> Result<()> {
                 if let Some(v) = out.get(key) {
                     println!("{key}: {}", v.get("html").or(v.get("file")).and_then(|x| x.as_str()).unwrap_or_default());
                 }
+            }
+            if let Some(w) = out["article"]["web"].as_str() {
+                println!("web article: {w}");
             }
             if errors > 0 {
                 anyhow::bail!("{errors} entries failed");

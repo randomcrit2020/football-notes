@@ -7,6 +7,7 @@ pub mod hit;
 pub mod occlusion;
 pub mod prim;
 pub mod raster;
+pub mod svg;
 pub mod text;
 
 pub use raster::{Rendered, render_document};

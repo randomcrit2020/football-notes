@@ -620,6 +620,7 @@ fn describe(name: &str, v: &Value) -> String {
         "detect_players" => format!("{} people found, {} unsure", v["people"], v["unsure"].as_array().map_or(0, Vec::len)),
         "save_project" | "save_gallery" => format!("Saved {}", v["saved"].as_str().unwrap_or_default()),
         "export_gallery" => format!("Exported to {}", v["dir"].as_str().unwrap_or_default()),
+            "export_web" => format!("Web page written: {}", v["path"].as_str().unwrap_or_default()),
         "render" => format!("Wrote {}", v["written"].as_str().unwrap_or_default()),
         "add_entry" => format!("Added {}", v["slug"].as_str().unwrap_or_default()),
         _ => name.replace('_', " "),

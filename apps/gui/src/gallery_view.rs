@@ -128,6 +128,7 @@ fn gallery_bar(g: &Gui, k: &Kit) -> El {
         )
         .child(el().grow(1.0))
         .child(Button::new("Export article").disabled(n == 0).on_press(|g: &mut Gui| g.exec("export_gallery", json!({}), None)).build(k).key("export-gallery"))
+        .child(Button::new("+ web pages").disabled(n == 0).on_press(|g: &mut Gui| g.exec("export_gallery", json!({"web": true}), None)).build(k).key("export-gallery-web"))
 }
 
 fn pick_video(tx: &mut Tx) {

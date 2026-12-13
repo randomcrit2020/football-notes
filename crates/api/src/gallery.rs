@@ -165,6 +165,9 @@ pub enum GalleryCommand {
         format: Option<ImageFormat>,
         #[serde(default)]
         max_width: Option<u32>,
+        /// Also write each entry's web page under `web/` and `article-web.html` with live layers.
+        #[serde(default)]
+        web: Option<bool>,
     },
     /// Undoes the last gallery edit (order, captions, entries, house style).
     UndoGallery,
@@ -581,7 +584,7 @@ impl App {
                 }
                 plain(json!({ "entries": out }))
             }
-            GalleryCommand::ExportGallery { entries, dir, format, max_width } => crate::export::export_gallery(self, &entries, dir, format, max_width),
+            GalleryCommand::ExportGallery { entries, dir, format, max_width, web } => crate::export::export_gallery(self, &entries, dir, format, max_width, web),
             GalleryCommand::UndoGallery | GalleryCommand::RedoGallery => {
                 let undo = matches!(cmd, GalleryCommand::UndoGallery);
                 let g = self.gal_mut()?;
