@@ -8,8 +8,10 @@ use rune::{Color, Drag, El, LineCap, MagnifyEvent, Phase, Shape, SurfaceFit, Tx,
 use serde_json::json;
 
 use crate::edit::{self, Tool};
-use crate::state::{Gesture, Gui, NameDialog, ViewMap, select_new};
-use crate::theme::{accent, rgba, stage};
+use crate::state::{Gesture, Gui, NameDialog, ViewMap, ZOOM_MAX, ZOOM_MIN, select_new};
+use crate::theme::{accent, border, panel, rgba, small, stage};
+use rune::row;
+use rune_kit::Button;
 
 /// Pointer distance (viewport points) that grabs a handle or a drawing.
 const GRAB: f32 = 9.0;
@@ -26,6 +28,15 @@ pub fn viewport(g: &Gui) -> El {
         .on_wheel(on_wheel)
         .on_magnify(on_magnify)
         .on_pointer_move_local(|g: &mut Gui, e: rune::PointerEvent, _: &mut Tx| {
+            if g.tool == Tool::Camera && g.gesture.is_none() {
+                let m = ViewMap::new(g);
+                let p = m.to_frame([e.x, e.y]);
+                g.hover = Some(p);
+                if let Some(t) = crate::camera_view::hover_text(g, p, m.scale) {
+                    g.status = t;
+                }
+                return;
+            }
             if let Some(Gesture::Draw { tool, points }) = &g.gesture
                 && tool.is_multi_click()
             {
@@ -48,6 +59,7 @@ pub fn viewport(g: &Gui) -> El {
         .on_layout(|g: &mut Gui, r: [f32; 4]| g.viewport = [r[2].max(1.0), r[3].max(1.0)])
         .child(picture)
         .child(overlay)
+        .child(view_bar(g))
 }
 
 fn overlay(g: &Gui, m: &ViewMap) -> Shape {
@@ -57,6 +69,9 @@ fn overlay(g: &Gui, m: &ViewMap) -> Shape {
         let a = m.to_view([d.bbox[0], d.bbox[1]]);
         let b = m.to_view([d.bbox[2], d.bbox[3]]);
         s = s.stroke(vec![a, [b[0], a[1]], b, [a[0], b[1]], a], 1.5, Color { a: 0.9, ..accent() });
+    }
+    if g.tool == Tool::Camera {
+        return crate::camera_view::overlay(g, m, s);
     }
     // The drawing being made or dragged.
     s = prims_to_shape(s, &g.preview, m);
@@ -181,10 +196,12 @@ fn down(g: &mut Gui, m: &ViewMap, p: edit::Px, view: [f32; 2], clicks: u32) {
                     let player = edit::Mapping::new(&g.doc).player_at(p).map(|d| d.id.clone());
                     g.select(None);
                     g.selected_player = player;
-                    g.gesture = Some(Gesture::Pan { start: view, pan: g.pan });
+                    g.clamp_pan();
+                    g.gesture = (!g.view_locked).then_some(Gesture::Pan { start: view, pan: g.pan });
                 }
             }
         }
+        Tool::Camera => crate::camera_view::down(g, m, p, view),
         tool if tool.is_multi_click() => {
             match &mut g.gesture {
                 Some(Gesture::Draw { points, .. }) if clicks >= 2 => {
@@ -229,7 +246,14 @@ fn drag_to(g: &mut Gui, p: edit::Px, view: [f32; 2]) {
                 g.gesture = Some(Gesture::Move { original, from, current: a });
             }
         }
-        Gesture::Pan { start, pan } => g.pan = [pan[0] + view[0] - start[0], pan[1] + view[1] - start[1]],
+        Gesture::Pan { start, pan } => {
+            g.pan = [pan[0] + view[0] - start[0], pan[1] + view[1] - start[1]];
+            g.clamp_pan();
+        }
+        Gesture::Camera { grab, from, moved, .. } => {
+            let moved = moved || ((p[0] - from[0]).powi(2) + (p[1] - from[1]).powi(2)).sqrt() * (ViewMap::new(g).scale as f64) > 3.0;
+            g.gesture = Some(Gesture::Camera { grab, from, at: p, moved });
+        }
     }
 }
 
@@ -266,6 +290,7 @@ fn up(g: &mut Gui, p: edit::Px) {
             }
         }
         Gesture::Pan { .. } => {}
+        Gesture::Camera { grab, at, moved, .. } => crate::camera_view::release(g, grab, at, moved),
     }
 }
 
@@ -281,29 +306,60 @@ pub fn place_label(g: &mut Gui, text: String) {
     }
 }
 
-fn zoom_at(g: &mut Gui, factor: f32, at: [f32; 2]) {
-    let m = ViewMap::new(g);
-    let before = m.to_frame(at);
-    g.zoom = (g.zoom * factor).clamp(0.25, 12.0);
-    let m2 = ViewMap::new(g);
-    let after = m2.to_view(before);
-    g.pan[0] += at[0] - after[0];
-    g.pan[1] += at[1] - after[1];
-}
-
+/// Mouse wheel: zoom at the pointer. Trackpad two-finger scroll: pan (pinch zooms). Shift +
+/// wheel: pan sideways.
 fn on_wheel(g: &mut Gui, e: WheelEvent, _tx: &mut Tx) -> bool {
-    if !g.has_picture() {
+    if !g.has_picture() || g.view_locked {
         return false;
     }
-    let factor = (1.0 - e.dy * if e.precise { 0.004 } else { 0.0015 }).clamp(0.5, 2.0);
-    zoom_at(g, factor, [e.x, e.y]);
+    if e.precise && !e.mods.ctrl {
+        g.pan[0] += e.dx;
+        g.pan[1] += e.dy;
+        g.clamp_pan();
+    } else if e.mods.shift {
+        g.pan[0] += if e.dx != 0.0 { e.dx } else { e.dy };
+        g.clamp_pan();
+    } else {
+        // Wheel up (content moving down, dy > 0) zooms in.
+        let factor = (1.0 + e.dy * if e.precise { 0.004 } else { 0.0015 }).clamp(0.5, 2.0);
+        g.zoom_by(factor, Some([e.x, e.y]));
+    }
     true
 }
 
 fn on_magnify(g: &mut Gui, e: MagnifyEvent, _tx: &mut Tx) -> bool {
-    if !g.has_picture() {
+    if !g.has_picture() || g.view_locked {
         return false;
     }
-    zoom_at(g, (1.0 + e.delta).clamp(0.5, 2.0), [e.x, e.y]);
+    g.zoom_by((1.0 + e.delta).clamp(0.5, 2.0), Some([e.x, e.y]));
     true
+}
+
+/// The view bar over the picture's bottom-left corner: zoom out/in, the zoom, fit, actual
+/// pixels, and the lock.
+fn view_bar(g: &Gui) -> El {
+    let k = crate::theme::kit();
+    let pct = (ViewMap::new(g).scale * 100.0).round();
+    row()
+        .key("view-bar")
+        .absolute(12.0, (g.viewport[1] - 46.0).max(0.0))
+        .gap(4.0)
+        .padding(4.0)
+        .radius(8.0)
+        .center_y()
+        .fill(Color { a: 0.88, ..panel() })
+        .border(1.0, border())
+        .child(Button::new("−").disabled(g.zoom <= g.zoom_min() + 1e-3).on_press(|g: &mut Gui| g.zoom_by(1.0 / 1.25, None)).help("Zoom out (Ctrl+−)").build(&k).key("zoom-out"))
+        .child(small(format!("{pct:.0}%")).w(44.0).key("zoom-value"))
+        .child(Button::new("+").disabled(g.zoom >= ZOOM_MAX - 1e-3).on_press(|g: &mut Gui| g.zoom_by(1.25, None)).help("Zoom in (Ctrl++)").build(&k).key("zoom-in"))
+        .child(Button::new("Fit").pressed(g.zoom <= ZOOM_MIN + 1e-3).on_press(|g: &mut Gui| g.fit_view()).help("Whole picture (Ctrl+0)").build(&k).key("zoom-fit"))
+        .child(Button::new("1:1").on_press(|g: &mut Gui| g.actual_pixels()).help("Actual pixels (Ctrl+1)").build(&k).key("zoom-actual"))
+        .child(
+            Button::new(if g.view_locked { "Locked" } else { "Lock" })
+                .pressed(g.view_locked)
+                .on_press(|g: &mut Gui| g.view_locked = !g.view_locked)
+                .help("Keep the view still: dragging empty space and the wheel no longer move or zoom it (L)")
+                .build(&k)
+                .key("view-lock"),
+        )
 }

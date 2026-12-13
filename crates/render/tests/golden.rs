@@ -36,7 +36,7 @@ fn frame() -> RgbaImage {
 fn document(annotations: Value) -> Document {
     let annotations: Vec<Annotation> = serde_json::from_value(annotations).expect("valid annotations");
     Document {
-        calibration: Some(Calibration { model: "synthetic".into(), image_size: [W, H], camera: camera(), rms_error: 0.0 }),
+        calibration: Some(Calibration::new("synthetic", [W, H], camera(), 0.0)),
         annotations,
         ..Document::default()
     }

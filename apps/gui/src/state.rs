@@ -182,6 +182,8 @@ pub enum Gesture {
     Move { original: Annotation, from: Px, current: Annotation },
     /// Panning the view (viewport points).
     Pan { start: [f32; 2], pan: [f32; 2] },
+    /// Camera tool: dragging a keypoint, a detected line end, a pin or a pitch marking.
+    Camera { grab: crate::camera_view::Grab, from: Px, at: Px, moved: bool },
 }
 
 /// The paste-a-line-up dialog: the text, read live into players.
@@ -275,6 +277,8 @@ pub struct Gui {
     pub hover: Option<Px>,
     pub zoom: f32,
     pub pan: [f32; 2],
+    /// The view stays put: no panning by dragging and no wheel zoom (the zoom buttons still work).
+    pub view_locked: bool,
     pub viewport: [f32; 2],
     pub busy: Vec<String>,
     pub status: String,
@@ -320,6 +324,7 @@ impl Gui {
             hover: None,
             zoom: 1.0,
             pan: [0.0, 0.0],
+            view_locked: false,
             viewport: [960.0, 540.0],
             busy: Vec::new(),
             status: String::new(),
@@ -478,6 +483,46 @@ impl Gui {
         self.selected.as_ref().and_then(|id| self.doc.annotation(id))
     }
 
+    /// Keeps the pan inside what the picture allows at this zoom.
+    pub fn clamp_pan(&mut self) {
+        let lim = pan_limit(self, ViewMap::fit(self) * self.zoom);
+        self.pan = [self.pan[0].clamp(-lim[0], lim[0]), self.pan[1].clamp(-lim[1], lim[1])];
+    }
+
+    /// Zooms by `factor` keeping the frame point under viewport point `at` (default: the centre)
+    /// where it is.
+    pub fn zoom_by(&mut self, factor: f32, at: Option<[f32; 2]>) {
+        self.zoom_to(self.zoom * factor, at);
+    }
+
+    /// The lowest zoom: fit, or actual pixels when the picture is smaller than the view.
+    pub fn zoom_min(&self) -> f32 {
+        (1.0 / ViewMap::fit(self)).min(ZOOM_MIN)
+    }
+
+    pub fn zoom_to(&mut self, zoom: f32, at: Option<[f32; 2]>) {
+        let at = at.unwrap_or([self.viewport[0] / 2.0, self.viewport[1] / 2.0]);
+        self.clamp_pan();
+        let before = ViewMap::new(self).to_frame(at);
+        self.zoom = zoom.clamp(self.zoom_min(), ZOOM_MAX);
+        let after = ViewMap::new(self).to_view(before);
+        self.pan[0] += at[0] - after[0];
+        self.pan[1] += at[1] - after[1];
+        self.clamp_pan();
+    }
+
+    /// The whole picture in view.
+    pub fn fit_view(&mut self) {
+        self.zoom = 1.0;
+        self.pan = [0.0, 0.0];
+    }
+
+    /// One frame pixel to one screen point.
+    pub fn actual_pixels(&mut self) {
+        let z = 1.0 / ViewMap::fit(self);
+        self.zoom_to(z, None);
+    }
+
     pub fn select(&mut self, id: Option<String>) {
         self.selected = id;
         self.sync_label_text();
@@ -633,13 +678,31 @@ pub struct ViewMap {
     pub origin: [f32; 2],
 }
 
+/// Zoom range: the whole picture in view (1) up to 16 times that.
+pub const ZOOM_MIN: f32 = 1.0;
+pub const ZOOM_MAX: f32 = 16.0;
+
+/// How far the picture may be panned from centred at `scale`: none along a side where it fits,
+/// else up to its edge (the picture never leaves the view).
+fn pan_limit(g: &Gui, scale: f32) -> [f32; 2] {
+    let (iw, ih) = (g.picture_size.0.max(1) as f32 * scale, g.picture_size.1.max(1) as f32 * scale);
+    [((iw - g.viewport[0]) / 2.0).max(0.0), ((ih - g.viewport[1]) / 2.0).max(0.0)]
+}
+
 impl ViewMap {
     pub fn new(g: &Gui) -> ViewMap {
         let (iw, ih) = (g.picture_size.0.max(1) as f32, g.picture_size.1.max(1) as f32);
-        let fit = (g.viewport[0] / iw).min(g.viewport[1] / ih);
-        let scale = fit * g.zoom;
-        let origin = [(g.viewport[0] - iw * scale) / 2.0 + g.pan[0], (g.viewport[1] - ih * scale) / 2.0 + g.pan[1]];
+        let scale = Self::fit(g) * g.zoom;
+        let lim = pan_limit(g, scale);
+        let pan = [g.pan[0].clamp(-lim[0], lim[0]), g.pan[1].clamp(-lim[1], lim[1])];
+        let origin = [(g.viewport[0] - iw * scale) / 2.0 + pan[0], (g.viewport[1] - ih * scale) / 2.0 + pan[1]];
         ViewMap { scale, origin }
+    }
+
+    /// Scale at which the whole picture fits the view.
+    pub fn fit(g: &Gui) -> f32 {
+        let (iw, ih) = (g.picture_size.0.max(1) as f32, g.picture_size.1.max(1) as f32);
+        (g.viewport[0] / iw).min(g.viewport[1] / ih).max(1e-3)
     }
 
     pub fn to_frame(&self, p: [f32; 2]) -> Px {

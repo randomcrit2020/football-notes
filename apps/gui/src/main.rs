@@ -6,6 +6,7 @@
 //! command. With `--api PORT` the HTTP API (and MCP at `/mcp`) runs on the open project too, so an
 //! agent can work in the open window while you watch.
 
+mod camera_view;
 mod edit;
 mod files;
 mod gallery_view;
@@ -105,10 +106,13 @@ fn on_key(g: &mut Gui, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Command('s') => files::save(g),
         Key::Command('o') => files::open_dialog(tx),
         Key::Command('e') => files::export(g, tx),
-        Key::Command('0') => {
-            g.zoom = 1.0;
-            g.pan = [0.0, 0.0];
-        }
+        Key::Command('0') => g.fit_view(),
+        Key::Command('1') => g.actual_pixels(),
+        Key::Command('=' | '+') => g.zoom_by(1.25, None),
+        Key::Command('-') => g.zoom_by(1.0 / 1.25, None),
+        Key::Text(t) if !ev.mods.cmd && g.has_picture() && (t == "+" || t == "=") => g.zoom_by(1.25, None),
+        Key::Text(t) if !ev.mods.cmd && g.has_picture() && t == "-" => g.zoom_by(1.0 / 1.25, None),
+        Key::Text(t) if !ev.mods.cmd && !ev.mods.alt && g.has_picture() && t.eq_ignore_ascii_case("l") => g.view_locked = !g.view_locked,
         Key::Command('g') if g.gallery.is_some() => {
             g.mode = if g.mode == Mode::Gallery { Mode::Editor } else { Mode::Gallery };
             if g.mode == Mode::Gallery {
@@ -125,6 +129,8 @@ fn on_key(g: &mut Gui, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         Key::Enter => g.finish_points(),
         Key::Delete | Key::Backspace => panels::delete_selected(g),
+        Key::Up if g.mode == Mode::Editor && g.has_picture() && g.gesture.is_none() => return panels::step_selection(g, -1),
+        Key::Down if g.mode == Mode::Editor && g.has_picture() && g.gesture.is_none() => return panels::step_selection(g, 1),
         Key::PageDown => g.step_entry(1),
         Key::PageUp => g.step_entry(-1),
         Key::Text(t) if !ev.mods.cmd && !ev.mods.alt && g.mode == Mode::Editor && g.has_picture() => {

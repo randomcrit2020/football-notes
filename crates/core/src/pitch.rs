@@ -85,8 +85,40 @@ pub fn line(id: usize) -> Option<(Point3<f64>, Point3<f64>)> {
     Some((from_corner(a[0], a[1], a[2]), from_corner(b[0], b[1], b[2])))
 }
 
+/// Readable names of `marking_polylines()`, in the same order.
+pub const MARKING_NAMES: [&str; 26] = [
+    "Left penalty box, near side",
+    "Left penalty box, front",
+    "Left penalty box, far side",
+    "Right penalty box, near side",
+    "Right penalty box, front",
+    "Right penalty box, far side",
+    "Left crossbar",
+    "Left goal, near post",
+    "Left goal, far post",
+    "Right crossbar",
+    "Right goal, far post",
+    "Right goal, near post",
+    "Halfway line",
+    "Near touchline",
+    "Left goal line",
+    "Right goal line",
+    "Far touchline",
+    "Left six-yard box, near side",
+    "Left six-yard box, front",
+    "Left six-yard box, far side",
+    "Right six-yard box, near side",
+    "Right six-yard box, front",
+    "Right six-yard box, far side",
+    "Centre circle",
+    "Left penalty arc",
+    "Right penalty arc",
+];
+
 /// Points along the pitch markings for drawing an overlay: straight lines, the centre circle,
 /// penalty arcs. Each polyline is in the canonical frame.
+/// The markings, in the canonical frame: the 23 lines (same numbering as `line`, minus one),
+/// then the centre circle and the two penalty arcs.
 pub fn marking_polylines() -> Vec<Vec<Point3<f64>>> {
     let mut out: Vec<Vec<Point3<f64>>> = (1..=LINES.len()).filter_map(line).map(|(a, b)| vec![a, b]).collect();
     let r = CENTRE_CIRCLE_RADIUS;

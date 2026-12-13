@@ -373,7 +373,7 @@ fn run_calibrate(images: &[PathBuf], models: &Path, out_dir: Option<&Path>, proj
         }
         if let (Some(dir), Ok(c)) = (project_dir, &result) {
             let file = dir.join(format!("{stem}.fnotes.json"));
-            project::new_project(path, rgb.dimensions(), c).save(&file)?;
+            project::new_project(path, rgb.dimensions(), &det, c).save(&file)?;
         }
     }
     if failures == images.len() && images.len() == 1 {

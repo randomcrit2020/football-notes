@@ -289,6 +289,115 @@ fn refine_with_lines(init: &Camera, world: &[Point3<f64>], image: &[Point2<f64>]
     unpack(&sol.x, principal)
 }
 
+/// A keypoint further than this from where the camera puts it (1080p pixels) was left out of
+/// the fit (or should be).
+pub const OUTLIER_PX: f64 = 15.0;
+/// A detected line whose ends are further than this from the camera's line (1080p pixels).
+const LINE_OUTLIER_PX: f64 = 20.0;
+/// How much more a hand fix counts than one detected point.
+const HAND_WEIGHT: f64 = 4.0;
+
+/// The project's calibration: the camera, plus every keypoint and line the model found and
+/// whether the fit uses it, so they can be shown and moved by hand.
+pub fn to_document(det: &Detections, cal: &Calibration, image_size: (u32, u32), model: &str) -> football_notes_core::document::Calibration {
+    use football_notes_core::document::{CalLine, CalPoint};
+    let to_1080 = 1080.0 / image_size.1 as f64;
+    let mut doc = football_notes_core::document::Calibration::new(model, [image_size.0, image_size.1], cal.camera, cal.rms_error);
+    for k in &det.keypoints {
+        let Some(world) = pitch::keypoint(k.id) else { continue };
+        let used = cal.camera.project(&world).is_some_and(|p| (p - k.pos).norm() * to_1080 <= OUTLIER_PX);
+        let at = [k.pos.x, k.pos.y];
+        doc.points.push(CalPoint { id: k.id, image: at, detected: at, used });
+    }
+    for l in &det.lines {
+        let Some(world) = pitch::line(l.id) else { continue };
+        let used = cal.camera.project_segment(&world.0, &world.1).is_some_and(|(p1, p2)| {
+            line_distance(p1, p2, l.a).abs() * to_1080 <= LINE_OUTLIER_PX && line_distance(p1, p2, l.b).abs() * to_1080 <= LINE_OUTLIER_PX
+        });
+        let (a, b) = ([l.a.x, l.a.y], [l.b.x, l.b.y]);
+        doc.lines.push(CalLine { id: l.id, a, b, detected: [a, b], used });
+    }
+    doc
+}
+
+/// Distance from `p` to a marking as the camera sees it: to the infinite line for a straight
+/// marking, to the nearest segment for a curve. `None` when it is behind the camera.
+pub fn marking_distance(cam: &Camera, marking: &[Point3<f64>], p: Point2<f64>) -> Option<f64> {
+    if marking.len() == 2 {
+        let (a, b) = cam.project_segment(&marking[0], &marking[1])?;
+        return Some(line_distance(a, b, p));
+    }
+    marking
+        .windows(2)
+        .filter_map(|w| cam.project_segment(&w[0], &w[1]))
+        .map(|(a, b)| {
+            let d = b - a;
+            let t = if d.norm_squared() < 1e-12 { 0.0 } else { ((p - a).dot(&d) / d.norm_squared()).clamp(0.0, 1.0) };
+            (a + d * t - p).norm()
+        })
+        .min_by(|x, y| x.total_cmp(y))
+}
+
+/// The camera after hand fixes, refined from `init` (the camera in use) so a small move makes a
+/// small change: used keypoints and lines as found, points and lines moved by hand and markings
+/// dragged onto the picture (pins) counting several times as much. `None` when the result is
+/// not a camera that can film a pitch.
+pub fn refit(init: &Camera, cal: &football_notes_core::document::Calibration, image_size: (u32, u32)) -> Option<(Camera, f64)> {
+    let markings = pitch::marking_polylines();
+    let mut world = Vec::new();
+    let mut image = Vec::new();
+    let mut weight = Vec::new();
+    for p in cal.points.iter().filter(|p| p.used || p.moved()) {
+        let Some(w) = pitch::keypoint(p.id) else { continue };
+        world.push(w);
+        image.push(Point2::new(p.image[0], p.image[1]));
+        weight.push(if p.moved() { HAND_WEIGHT } else { 1.0 });
+    }
+    let lines: Vec<(Vec<Point3<f64>>, Point2<f64>, f64)> = cal
+        .lines
+        .iter()
+        .filter(|l| l.used || l.moved())
+        .filter_map(|l| {
+            let (a, b) = pitch::line(l.id)?;
+            let w = if l.moved() { HAND_WEIGHT } else { LINE_WEIGHT };
+            Some([(vec![a, b], Point2::new(l.a[0], l.a[1]), w), (vec![a, b], Point2::new(l.b[0], l.b[1]), w)])
+        })
+        .flatten()
+        .chain(cal.pins.iter().filter_map(|p| Some((markings.get(p.marking)?.clone(), Point2::new(p.image[0], p.image[1]), HAND_WEIGHT))))
+        .collect();
+    if world.is_empty() && lines.is_empty() {
+        return None;
+    }
+    let principal = init.principal;
+    let f = |x: &DVector<f64>| {
+        let cam = unpack(x, principal);
+        let mut r = Vec::with_capacity(2 * world.len() + lines.len());
+        for ((wp, ip), w) in world.iter().zip(&image).zip(&weight) {
+            match cam.project(wp) {
+                Some(p) => {
+                    r.push(w * (p.x - ip.x));
+                    r.push(w * (p.y - ip.y));
+                }
+                None => {
+                    r.push(f64::INFINITY);
+                    r.push(f64::INFINITY);
+                }
+            }
+        }
+        for (m, p, w) in &lines {
+            r.push(marking_distance(&cam, m, *p).map_or(f64::INFINITY, |d| w * d));
+        }
+        DVector::from_vec(r)
+    };
+    let sol = lm::minimize(f, pack(init), lm::Options::default());
+    let cam = unpack(&sol.x, principal);
+    if !plausible(&cam, image_size.0 as f64) || !cam.focal.is_finite() {
+        return None;
+    }
+    let rms = if world.is_empty() { 0.0 } else { cam.rms_error(&world, &image) };
+    Some((cam, rms))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -354,6 +463,46 @@ mod tests {
         let cal = calibrate(&det, (1920, 1080), Options::default()).unwrap();
         assert!(cal.ransac_threshold > 0.0);
         assert!((cal.camera.center - truth.center).norm() < 3.0, "center {}", cal.camera.center);
+    }
+
+    #[test]
+    fn hand_fixes_move_the_camera() {
+        let truth = camera();
+        let mut det = synthetic(&truth, 0.5);
+        // One keypoint badly off: the automatic fit leaves it out but keeps it.
+        det.keypoints[2].pos.x += 120.0;
+        let cal = calibrate(&det, (1920, 1080), Options::default()).unwrap();
+        let mut doc = to_document(&det, &cal, (1920, 1080), "pnlcalib");
+        assert_eq!(doc.points.len(), det.keypoints.len(), "every point kept");
+        assert!(!doc.points[2].used, "the bad point is left out");
+        assert!(doc.points.iter().enumerate().all(|(i, p)| i == 2 || p.used));
+        assert!(doc.lines.iter().all(|l| l.used));
+        // Moving it to where it really is: used again, and the camera barely changes.
+        let true_pos = truth.project(&pitch::keypoint(doc.points[2].id).unwrap()).unwrap();
+        doc.points[2].image = [true_pos.x, true_pos.y];
+        let (cam, rms) = refit(&cal.camera, &doc, (1920, 1080)).unwrap();
+        assert!(rms < 2.0, "{rms}");
+        assert!((cam.center - truth.center).norm() < 3.0);
+
+        // A pin: the near touchline dragged 6 px down at two places pulls the camera with it.
+        let near = pitch::marking_polylines()[13].clone();
+        let before = cam.project(&Point3::new(-20.0, -34.0, 0.0)).unwrap();
+        let mut pinned = doc.clone();
+        pinned.points.iter_mut().for_each(|p| p.used = false);
+        pinned.lines.clear();
+        for x in [-35.0, -5.0] {
+            let p = cam.project(&Point3::new(x, -34.0, 0.0)).unwrap();
+            pinned.pins.push(football_notes_core::document::CalPin { marking: 13, image: [p.x, p.y + 6.0] });
+        }
+        // Keep the other markings where they were with the points that remain.
+        pinned.points.iter_mut().filter(|p| pitch::keypoint(p.id).unwrap().y > -30.0).for_each(|p| p.used = true);
+        let (moved, _) = refit(&cam, &pinned, (1920, 1080)).unwrap();
+        for pin in &pinned.pins {
+            let d = marking_distance(&moved, &near, Point2::new(pin.image[0], pin.image[1])).unwrap();
+            assert!(d.abs() < 2.0, "the touchline goes through the pin: {d}");
+        }
+        let after = moved.project(&Point3::new(-20.0, -34.0, 0.0)).unwrap();
+        assert!(after.y - before.y > 3.0, "{before} -> {after}");
     }
 
     #[test]

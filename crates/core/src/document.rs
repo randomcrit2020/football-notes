@@ -55,6 +55,70 @@ pub struct Calibration {
     /// RMS keypoint error in pixels.
     #[serde(default)]
     pub rms_error: f64,
+    /// The pitch keypoints the model found, with any moved by hand.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<CalPoint>,
+    /// The pitch lines the model found, with any ends moved by hand.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<CalLine>,
+    /// Pitch markings dragged by hand onto where they really are.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pins: Vec<CalPin>,
+}
+
+impl Calibration {
+    pub fn new(model: &str, image_size: [u32; 2], camera: Camera, rms_error: f64) -> Calibration {
+        Calibration { model: model.into(), image_size, camera, rms_error, points: Vec::new(), lines: Vec::new(), pins: Vec::new() }
+    }
+}
+
+/// A pitch keypoint (`pitch::keypoint` id) seen in the frame.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct CalPoint {
+    pub id: usize,
+    /// Where it is (pixels): where the model found it, or where it was moved to.
+    pub image: [f64; 2],
+    /// Where the model found it.
+    pub detected: [f64; 2],
+    /// The fit uses it. The automatic fit leaves out points that disagree with the rest; a
+    /// point moved by hand is always used.
+    #[serde(default = "yes")]
+    pub used: bool,
+}
+
+impl CalPoint {
+    pub fn moved(&self) -> bool {
+        self.image != self.detected
+    }
+}
+
+/// A pitch line (`pitch::line` id) seen in the frame, as a segment.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct CalLine {
+    pub id: usize,
+    pub a: [f64; 2],
+    pub b: [f64; 2],
+    pub detected: [[f64; 2]; 2],
+    #[serde(default = "yes")]
+    pub used: bool,
+}
+
+impl CalLine {
+    pub fn moved(&self) -> bool {
+        [self.a, self.b] != self.detected
+    }
+}
+
+/// A hand fix: pitch marking `marking` (`pitch::marking_polylines` index) passes through
+/// `image`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct CalPin {
+    pub marking: usize,
+    pub image: [f64; 2],
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]

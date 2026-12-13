@@ -96,17 +96,20 @@ pub fn status_bar(g: &Gui) -> El {
     };
     let right = if g.has_picture() {
         let cal = if g.calibrated() { format!("camera error {} px", g.info["rms_error"]) } else { "not calibrated".into() };
-        format!("{} × {} · {} · {} drawings · zoom {:.0}%", g.picture_size.0, g.picture_size.1, cal, g.doc.annotations.len(), g.zoom * 100.0)
+        format!("{} × {} · {} · {} drawings · zoom {:.0}%{}", g.picture_size.0, g.picture_size.1, cal, g.doc.annotations.len(), crate::state::ViewMap::new(g).scale * 100.0, if g.view_locked { " · view locked" } else { "" })
     } else {
         String::new()
     };
     row().key("status").h(26.0).px(10.0).gap(12.0).center_y().fill(panel()).border_sides([1.0, 0.0, 0.0, 0.0], border()).child(left.grow(1.0).min_w(0.0).shrink()).child(small(right))
 }
 
-/// The right-hand panel: the selected drawing or player, else the frame.
+/// The right-hand panel: every drawing in a list on top, then the selected drawing or player,
+/// else the frame.
 pub fn inspector(g: &Gui, k: &Kit) -> El {
     let body: Vec<El> = if g.video.is_some() && g.mode == crate::state::Mode::Editor {
         vec![crate::video::note(g, k)]
+    } else if g.tool == Tool::Camera && g.has_picture() {
+        crate::camera_view::inspector(g, k)
     } else if let Some(a) = g.selected_annotation() {
         drawing_inspector(g, a, k)
     } else if let Some(d) = g.selected_player.as_ref().and_then(|id| g.doc.detection(id)) {
@@ -114,9 +117,182 @@ pub fn inspector(g: &Gui, k: &Kit) -> El {
     } else {
         frame_inspector(g, k)
     };
-    col().key("inspector").w(300.0).h_full().min_h(0.0).fill(panel()).border_sides([0.0, 0.0, 0.0, 1.0], border()).child(
-        col().key("inspector-scroll").grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).padding(14.0).children(body),
-    )
+    let list = (g.video.is_none() && g.has_picture()).then(|| drawings_list(g, k));
+    col()
+        .key("inspector")
+        .w(300.0)
+        .h_full()
+        .min_h(0.0)
+        .fill(panel())
+        .border_sides([0.0, 0.0, 0.0, 1.0], border())
+        .children(list)
+        .child(col().key("inspector-scroll").grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).padding(14.0).children(body))
+}
+
+/// Drawings in the order they are seen: top layer first, and in each layer the last drawn first.
+pub fn drawings_in_order(g: &Gui) -> Vec<&Annotation> {
+    let mut out = Vec::new();
+    for layer in [Layer::Top, Layer::OverPlayers, Layer::UnderPlayers] {
+        out.extend(g.doc.annotations.iter().rev().filter(|a| a.layer == layer));
+    }
+    out
+}
+
+/// A short line saying what a drawing is: "Run arrow, 14 m", "Ring on (8) César Palacios".
+pub fn describe_drawing(g: &Gui, a: &Annotation) -> String {
+    let len = |p: [f64; 2], q: [f64; 2]| ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2)).sqrt();
+    let metres = a.space == Space::Pitch;
+    // The player whose feet a point is on, by line-up name when known.
+    let player_at = |p: [f64; 2]| -> Option<String> {
+        if !metres {
+            return None;
+        }
+        let d = g.doc.detections.iter().filter(|d| d.class == Class::Person).filter_map(|d| d.pitch.map(|q| (d, len(p, q)))).filter(|(_, l)| *l < 1.2).min_by(|a, b| a.1.total_cmp(&b.1))?.0;
+        let named = d.roster_id.as_deref().and_then(|r| g.doc.fixture.as_ref()?.player(r)).map(|(t, p)| football_notes_core::fixture::label_text("({shirtNumber}) {matchName}", t, p));
+        Some(named.unwrap_or_else(|| format!("player {}", d.id)))
+    };
+    match &a.shape {
+        Shape::Label(l) if l.text.trim().is_empty() => "Label (empty)".into(),
+        Shape::Label(l) => format!("“{}”", l.text.trim()),
+        Shape::Arrow(x) => {
+            let kind = match x.line {
+                LineKind::Solid => "Pass",
+                LineKind::Dashed => "Run",
+                LineKind::Wavy => "Dribble",
+            };
+            if metres { format!("{kind} arrow, {:.0} m", len(x.start, x.end)) } else { format!("{kind} arrow") }
+        }
+        Shape::Ellipse(x) => match player_at(x.center) {
+            Some(p) => format!("Ring on {p}"),
+            None => "Ring".into(),
+        },
+        Shape::Distance(x) if metres => format!("Distance {:.1} m", len(x.from, x.to)),
+        Shape::Distance(_) => "Distance".into(),
+        Shape::Zone(x) => format!("Zone, {} corners", x.points.len()),
+        Shape::Link(x) => format!("Link, {} players", x.points.len()),
+        Shape::Spotlight(x) => format!("Spotlight, {} {}", x.holes.len(), if x.holes.len() == 1 { "player" } else { "players" }),
+        Shape::Freehand(_) => "Freehand".into(),
+    }
+}
+
+const ROW_H: f32 = 26.0;
+
+/// Every drawing, grouped by layer: click one to select it (hidden ones too), Hide/Show on each
+/// row, Up/Down keys step through the list.
+fn drawings_list(g: &Gui, _k: &Kit) -> El {
+    let all = drawings_in_order(g);
+    let hidden = all.iter().filter(|a| a.hidden).count();
+    let mut head = row().key("drawings-head").gap(8.0).center_y().child(heading("Drawings").grow(1.0)).child(small(if hidden > 0 { format!("{} · {hidden} hidden", all.len()) } else { all.len().to_string() }));
+    if hidden > 0 {
+        head = head.child(
+            text("Show all")
+                .font(rune::TextStyle::new(12.0, 600.0))
+                .color(accent())
+                .key("show-all")
+                .role("button")
+                .label("Show all")
+                .on_press(|g: &mut Gui| {
+                    let ids: Vec<String> = g.doc.annotations.iter().filter(|a| a.hidden).map(|a| a.id.clone()).collect();
+                    let patches: Vec<Value> = ids.iter().map(|id| json!({"id": id, "patch": {"hidden": false}})).collect();
+                    g.exec_quiet("update_annotations", json!({"updates": patches}));
+                }),
+        );
+    }
+    let mut list = col().key("drawings").gap(1.0);
+    let mut lines = 0usize;
+    for layer in [Layer::Top, Layer::OverPlayers, Layer::UnderPlayers] {
+        let in_layer: Vec<&&Annotation> = all.iter().filter(|a| a.layer == layer).collect();
+        if in_layer.is_empty() {
+            continue;
+        }
+        let name = match layer {
+            Layer::Top => "Top",
+            Layer::OverPlayers => "Over the players",
+            Layer::UnderPlayers => "Under the players",
+        };
+        list = list.child(small(name).pt(if lines == 0 { 0.0 } else { 4.0 }).key(format!("drawings-layer-{}", layer_key(layer))));
+        lines += 1;
+        for a in in_layer {
+            let on = g.selected.as_deref() == Some(a.id.as_str());
+            let desc = describe_drawing(g, a);
+            let (id, id2) = (a.id.clone(), a.id.clone());
+            let was_hidden = a.hidden;
+            list = list.child(
+                row()
+                    .key(format!("drawing-{}", a.id))
+                    .role("button")
+                    .label(desc.clone())
+                    .h(ROW_H)
+                    .px(6.0)
+                    .gap(8.0)
+                    .radius(4.0)
+                    .center_y()
+                    .fill(if on { Color { a: 0.22, ..accent() } } else { Color::TRANSPARENT })
+                    .hover_fill(card_hover())
+                    .help(format!("{} ({})", capitalise(a.shape.type_name()), a.id))
+                    .on_press(move |g: &mut Gui| {
+                        g.cancel();
+                        g.tool = Tool::Select;
+                        g.selected_player = None;
+                        g.select(Some(id.clone()));
+                    })
+                    .child(dot(rgba(a.style.color), 9.0).opacity(if a.hidden { 0.35 } else { 1.0 }))
+                    .child(text(desc).font(rune::TextStyle::new(12.5, if on { 600.0 } else { 400.0 })).color(if a.hidden { muted() } else { text_color() }).truncate().grow(1.0).min_w(0.0).shrink())
+                    .child(
+                        text(if a.hidden { "Show" } else { "Hide" })
+                            .font(rune::TextStyle::new(11.5, 500.0))
+                            .color(if a.hidden { accent() } else { muted() })
+                            .key(format!("toggle-{}", a.id))
+                            .role("button")
+                            .label(if a.hidden { "Show" } else { "Hide" })
+                            .px(4.0)
+                            .on_press(move |g: &mut Gui| set_hidden(g, &id2, !was_hidden)),
+                    ),
+            );
+            lines += 1;
+        }
+    }
+    let mut body = col().key("drawings-panel").px(14.0).pt(12.0).pb(8.0).gap(6.0).border_sides([0.0, 0.0, 1.0, 0.0], border()).child(head);
+    if all.is_empty() {
+        body = body.child(small("Nothing drawn yet. Pick a tool on the left, or click a player.").wrap());
+    } else {
+        // Up to about nine rows show; more scroll.
+        let h = (lines as f32 * (ROW_H + 1.0)).min(9.5 * (ROW_H + 1.0));
+        body = body.child(col().key("drawings-scroll").h(h).scroll(ScrollSpec::default()).child(list));
+    }
+    body
+}
+
+fn layer_key(l: Layer) -> &'static str {
+    match l {
+        Layer::Top => "top",
+        Layer::OverPlayers => "over",
+        Layer::UnderPlayers => "under",
+    }
+}
+
+/// Hides or shows a drawing (it stays in the document and in the list).
+pub fn set_hidden(g: &mut Gui, id: &str, hidden: bool) {
+    if let Some(a) = g.doc.annotations.iter_mut().find(|a| a.id == id) {
+        a.hidden = hidden;
+    }
+    g.exec_quiet("update_annotation", json!({"id": id, "patch": {"hidden": hidden}}));
+}
+
+/// Moves the selection up or down the drawings list.
+pub fn step_selection(g: &mut Gui, step: i64) -> bool {
+    let ids: Vec<String> = drawings_in_order(g).iter().map(|a| a.id.clone()).collect();
+    if ids.is_empty() {
+        return false;
+    }
+    let i = match g.selected.as_ref().and_then(|s| ids.iter().position(|x| x == s)) {
+        Some(i) => (i as i64 + step).clamp(0, ids.len() as i64 - 1) as usize,
+        None if step > 0 => 0,
+        None => ids.len() - 1,
+    };
+    g.selected_player = None;
+    g.select(Some(ids[i].clone()));
+    true
 }
 
 
@@ -324,7 +500,19 @@ fn drawing_inspector(g: &Gui, a: &Annotation, k: &Kit) -> Vec<El> {
                 .child(Button::new("Forward").on_press(|g: &mut Gui| reorder(g, 1)).build(k).key("forward")),
         ],
     ));
-    let mut actions = vec![Button::new("Delete").on_press(delete_selected).help("Delete").build(k).key("delete")];
+    let hidden = a.hidden;
+    let mut actions = vec![
+        Button::new(if hidden { "Show" } else { "Hide" })
+            .on_press(move |g: &mut Gui| {
+                if let Some(id) = g.selected.clone() {
+                    set_hidden(g, &id, !hidden);
+                }
+            })
+            .help("Hidden drawings stay in the list and the project but are not drawn or exported")
+            .build(k)
+            .key("hide"),
+        Button::new("Delete").on_press(delete_selected).help("Delete").build(k).key("delete"),
+    ];
     if g.gallery.is_some() {
         actions.push(
             Button::new(format!("Use as house {kind} style"))

@@ -8,6 +8,7 @@ pub mod fonts;
 pub mod gallery;
 pub mod http;
 pub mod matches;
+pub mod camera;
 pub mod mcp;
 pub mod web;
 pub mod players;
@@ -42,4 +43,5 @@ Galleries (several screenshots for one article): new_gallery {path, title} -> se
 Match data and names: load_match {path} with any theanalyst_<matchId>_*.json links the match (teams, kit colours, line-ups) and sorts the players into the teams; or paste a line-up: parse_roster {text} -> check the rows -> set_roster {side: "home"|"away", name, players}. match_info lists each team's players by shirt number with their ids and label text. assign_player {id, roster_id} says who a detection is; label_player {id} then adds a name label written with the label template (default "({shirtNumber}) {matchName}"; set_label_template changes it and rewrites those labels). In a gallery, "scope": "gallery" links the match to every picture, and set_house_style {label_template} sets the gallery's template.
 
 Fonts: name any installed font or Google Fonts family in a style ("font": {"family": "Barlow Condensed"}); a Google Font is downloaded once on first use and cached. render lists fonts_missing when a family could not be found.
+Camera: camera_info shows how the camera fits (keypoints, lines, error); when a pitch line is slightly off, adjust_camera {edits: [{op: "pin", marking: "Near touchline", at: [x, y]}, …]} drags it onto the real one, or move_point moves a keypoint; reset_all goes back to the automatic fit.
 Web: export_web writes the picture as a web page (frame, SVG drawing layers, players cut out, labels as real text in their Google Font); export_web {path: "x.html"} makes one self-contained file. export_gallery {web: true} adds a page per entry and article-web.html."##;

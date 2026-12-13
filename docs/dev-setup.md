@@ -222,10 +222,28 @@ the HTTP API and MCP (`/mcp`) on the open project, so an agent can work in the w
 watch; its changes show up straight away. `--models` and `--device` work as in the CLI.
 
 - **Editor:** tools on the left (V select, R ring, P pass, A run, W dribble, Z zone, K link,
-  D distance, T label, S spotlight, F freehand), inspector on the right. Drawings snap to a
-  player's feet, are placed on the pitch when the camera is known, and can be dragged by their
-  handles or moved whole. Click a player to change their team or give them a ring or a name.
-  Ctrl+Z / Ctrl+Y, Delete, Ctrl+S, Ctrl+O, Ctrl+E export, wheel or pinch to zoom, Ctrl+0 to fit.
+  D distance, T label, S spotlight, F freehand, C camera), inspector on the right. Drawings snap
+  to a player's feet, are placed on the pitch when the camera is known, and can be dragged by
+  their handles or moved whole. Click a player to change their team or give them a ring or a
+  name. Ctrl+Z / Ctrl+Y, Delete, Ctrl+S, Ctrl+O, Ctrl+E export.
+- **Drawings list:** at the top of the right panel, every drawing grouped by layer (top first)
+  with what it is ("Run arrow, 14 m", "Ring on (8) César Palacios"). Click one to select and
+  edit it, ↑ ↓ to step through, Hide/Show per row (hidden drawings stay in the project but are
+  not drawn or exported).
+- **View:** the bar at the bottom left zooms out/in, fits (Ctrl+0), shows actual pixels (Ctrl+1)
+  and locks the view (L). Mouse wheel zooms at the pointer, a trackpad scrolls and pinches,
+  Shift+wheel pans sideways, dragging empty space pans. The picture always stays in the window.
+  Locked, dragging and the wheel leave the view alone, so drawing never moves it by accident.
+- **Camera (C):** how the camera fits the pitch. Yellow lines are the pitch markings where the
+  camera puts them; dots are the keypoints the pitch model found (green on the mark, orange a few
+  pixels off, hollow when the automatic fit left them out, blue when moved by hand), each with a
+  tick to where the camera puts it; cyan lines are the lines the model found. If a line is
+  slightly off, drag a dot or a cyan line end to where it really is, or grab a yellow line (say
+  the near touchline) and drop it on the real one; the camera refits after each move, and every
+  drawing follows. The panel lists the hand fixes with Put back / Remove, and "Back to the
+  automatic fit". Nothing is thrown away: the model's points are kept in the project. API:
+  `camera_info`, `adjust_camera`. Projects calibrated before this need "Find the camera again"
+  to show the points (dragging yellow lines works either way).
 - **Gallery:** Ctrl+G or the Editor/Gallery switch. Thumbnails in article order with what each
   still needs; caption and alt text, order, process all, house style, export. While editing a
   gallery picture the filmstrip along the bottom (or Page Up / Page Down) moves between them.

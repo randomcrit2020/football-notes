@@ -5,21 +5,21 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use football_notes_api::App;
-use football_notes_core::document::{self, Document, Media, MediaKind};
+use football_notes_core::document::{Document, Media, MediaKind};
 use football_notes_render::occlusion::occlusion_mask;
 use football_notes_render::{Fonts, render_document};
 use football_notes_vision::calibrate::Calibration;
 use nalgebra::Point2;
 
 /// A fresh project for a calibrated frame.
-pub fn new_project(image: &Path, size: (u32, u32), cal: &Calibration) -> Document {
+pub fn new_project(image: &Path, size: (u32, u32), det: &football_notes_vision::pnlcalib::Detections, cal: &Calibration) -> Document {
     let path = std::fs::canonicalize(image).unwrap_or_else(|_| image.to_path_buf());
     let path = path.display().to_string();
     // Drop Windows' verbatim prefix so the path stays readable and portable in JSON.
     let path = path.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(path);
     Document {
         media: Some(Media { path, kind: MediaKind::Image, frame_time: None, source: None }),
-        calibration: Some(document::Calibration { model: "pnlcalib".into(), image_size: [size.0, size.1], camera: cal.camera, rms_error: cal.rms_error }),
+        calibration: Some(football_notes_vision::calibrate::to_document(det, cal, size, "pnlcalib")),
         ..Document::default()
     }
 }

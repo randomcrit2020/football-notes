@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use football_notes_core::annotation::{Annotation, Label, LabelFrame, Layer, P2, Shape, Space};
 use football_notes_core::command::{Command, CommandError, Response, Session};
-use football_notes_core::document::{self, Document, Media, MediaKind};
+use football_notes_core::document::{Document, Media, MediaKind};
 use football_notes_core::players::{Class, Role};
 use football_notes_core::style::{Color, Font, Style};
 use football_notes_render::occlusion::occlusion_mask;
@@ -169,6 +169,13 @@ pub enum AppCommand {
         #[serde(default)]
         title: Option<String>,
     },
+    /// How the camera fits the pitch: its error, every keypoint and pitch line the model found
+    /// (with how far each is from where the camera puts it), and the hand fixes.
+    CameraInfo,
+    /// Fixes the camera by hand when a pitch line is slightly off: move keypoints or line ends to
+    /// where they really are, or pin a pitch marking (by name, such as "Near touchline") to a
+    /// point it passes through. The camera is refitted after the edits, as one undo step.
+    AdjustCamera { edits: Vec<crate::camera::CameraEdit> },
     /// Downloads a Google Fonts family (e.g. "Barlow Condensed") into the font cache now.
     /// Not needed before use: naming a family in a style downloads it when first drawn.
     InstallFont { family: String },
@@ -521,6 +528,8 @@ impl App {
             AppCommand::SetRoster { side, players, name, code, kit, scope } => self.set_roster(side, name, code, kit, players, scope),
             AppCommand::LabelPlayer { id, template, text, style } => self.label_player(&id, template, text, style),
             AppCommand::InstallFont { family } => self.install_font(&family),
+            AppCommand::CameraInfo => self.camera_info(),
+            AppCommand::AdjustCamera { edits } => self.adjust_camera(&edits),
             AppCommand::ExportWeb { path, single_file, text, format, max_width, title } => self.export_web(path, single_file, text, format, max_width, title),
             AppCommand::ListFonts => self.list_fonts(),
         }
@@ -594,7 +603,7 @@ impl App {
         let det = net.detect(&rgb).map_err(failed)?;
         let cal = calibrate::calibrate(&det, rgb.dimensions(), calibrate::Options { refine_with_lines: lines, ..calibrate::Options::default() })
             .map_err(|e| invalid(format!("pitch not found: {e}")))?;
-        let calibration = document::Calibration { model: "pnlcalib".into(), image_size: [rgb.width(), rgb.height()], camera: cal.camera, rms_error: cal.rms_error };
+        let calibration = calibrate::to_document(&det, &cal, rgb.dimensions(), "pnlcalib");
         self.session.dispatch(Command::SetCalibration { calibration: Some(calibration) })?;
         let value = json!({
             "rms_error": round2(cal.rms_error),

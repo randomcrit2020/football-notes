@@ -47,7 +47,7 @@ fn project(dir: &Path, name: &str) -> PathBuf {
     let camera = Camera::look_at(Point3::new(-8.0, -62.0, 21.0), Point3::new(-30.0, 2.0, 0.0), 1050.0, Vector2::new(480.0, 270.0));
     let mut doc = Document {
         media: Some(Media { path: format!("{name}.png"), kind: MediaKind::Image, frame_time: None, source: None }),
-        calibration: Some(Calibration { model: "manual".into(), image_size: [960, 540], camera, rms_error: 0.0 }),
+        calibration: Some(Calibration::new("manual", [960, 540], camera, 0.0)),
         ..Document::default()
     };
     let feet = Mapping::new(&doc).to_pixel([-30.0, 2.0], football_notes_core::annotation::Space::Pitch).unwrap();
@@ -209,6 +209,230 @@ fn drawing_selecting_and_styling() {
     assert_eq!(d.team.as_deref(), Some("b"));
     assert!(d.locked, "a fix by hand is kept");
     assert!(rt.duplicate_keys().is_empty(), "{:?}", rt.duplicate_keys());
+}
+
+#[test]
+fn the_drawings_list() {
+    let dir = tmp("list");
+    let p = project(&dir, "frame");
+    let mut rt = runtime(&dir);
+    rt.update(|g, _| crate::files::open(g, &p));
+    settle(&mut rt);
+    assert!(rt.find("drawings-panel").is_some(), "the list is there with nothing drawn");
+    for args in [
+        json!({"annotation": {"type": "ellipse", "center": [-30.0, 2.0], "layer": "under_players"}}),
+        json!({"annotation": {"type": "arrow", "start": [-30.0, 2.0], "end": [-18.0, 9.0], "line": "dashed", "layer": "over_players"}}),
+        json!({"annotation": {"type": "label", "text": "(10) K. Mbappé", "target": [-30.0, 2.0], "layer": "top"}}),
+        json!({"annotation": {"type": "distance", "from": [-30.0, 2.0], "to": [-18.0, 9.0], "layer": "over_players"}}),
+    ] {
+        rt.update(|g, _| g.exec("add_annotation", args, None));
+    }
+    settle(&mut rt);
+    rt.update(|g, _| g.select(None));
+    settle(&mut rt);
+    let ids: Vec<String> = rt.state.doc.annotations.iter().map(|a| a.id.clone()).collect();
+    let order: Vec<String> = crate::panels::drawings_in_order(&rt.state).iter().map(|a| a.id.clone()).collect();
+    assert_eq!(order, [ids[2].clone(), ids[3].clone(), ids[1].clone(), ids[0].clone()], "top layer first, last drawn first");
+    let says: Vec<String> = crate::panels::drawings_in_order(&rt.state).iter().map(|a| crate::panels::describe_drawing(&rt.state, a)).collect();
+    assert_eq!(says, ["“(10) K. Mbappé”", "Distance 13.9 m", "Run arrow, 14 m", "Ring on player p1"]);
+    for l in ["top", "over", "under"] {
+        assert!(rt.find(&format!("drawings-layer-{l}")).is_some(), "{l} heading");
+    }
+
+    // Click a row: that drawing is selected and the inspector shows it.
+    rt.click(&format!("drawing-{}", ids[1]));
+    settle(&mut rt);
+    assert_eq!(rt.state.selected.as_deref(), Some(ids[1].as_str()));
+    assert!(rt.find("f-line").is_some(), "the arrow's settings");
+    // Up/Down walk the list.
+    key(&mut rt, Key::Down, false);
+    assert_eq!(rt.state.selected.as_deref(), Some(ids[0].as_str()));
+    key(&mut rt, Key::Up, false);
+    key(&mut rt, Key::Up, false);
+    assert_eq!(rt.state.selected.as_deref(), Some(ids[3].as_str()));
+
+    // Hide the ring from its row: not drawn, still listed and selectable, then shown again.
+    rt.click(&format!("toggle-{}", ids[0]));
+    settle(&mut rt);
+    assert!(rt.state.doc.annotation(&ids[0]).unwrap().hidden);
+    assert_eq!(rt.state.selected.as_deref(), Some(ids[3].as_str()), "the eye doesn't change the selection");
+    assert!(!rt.state.groups.iter().any(|g| g.id == ids[0]), "hidden: not drawn");
+    rt.click(&format!("drawing-{}", ids[0]));
+    settle(&mut rt);
+    assert_eq!(rt.state.selected.as_deref(), Some(ids[0].as_str()), "a hidden drawing can still be picked");
+    assert!(rt.find("show-all").is_some());
+    shot(&mut rt, "drawings-list");
+    rt.click("hide");
+    settle(&mut rt);
+    assert!(!rt.state.doc.annotation(&ids[0]).unwrap().hidden, "Show in the inspector");
+
+    // Delete from the inspector: the row goes.
+    rt.click("delete");
+    settle(&mut rt);
+    assert!(rt.find(&format!("drawing-{}", ids[0])).is_none());
+    assert!(rt.duplicate_keys().is_empty(), "{:?}", rt.duplicate_keys());
+}
+
+#[test]
+fn zooming_panning_and_locking_the_view() {
+    let dir = tmp("view");
+    let p = project(&dir, "frame");
+    let mut rt = runtime(&dir);
+    rt.update(|g, _| crate::files::open(g, &p));
+    settle(&mut rt);
+    assert!(rt.find("view-bar").is_some());
+    // Inside the view: the picture's edges never come in past the view's.
+    let inside = |rt: &Runtime<Gui>| {
+        let g = &rt.state;
+        let m = ViewMap::new(g);
+        let (w, h) = (g.picture_size.0 as f32 * m.scale, g.picture_size.1 as f32 * m.scale);
+        let ok = |o: f32, size: f32, view: f32| if size <= view + 0.5 { (o - (view - size) / 2.0).abs() < 0.5 } else { o <= 0.5 && o + size >= view - 0.5 };
+        ok(m.origin[0], w, g.viewport[0]) && ok(m.origin[1], h, g.viewport[1])
+    };
+    // At fit, dragging empty grass doesn't shove the picture away.
+    drag(&mut rt, [850.0, 80.0], [300.0, 400.0]);
+    assert!(inside(&rt), "{:?}", rt.state.pan);
+    assert_eq!(rt.state.zoom, 1.0);
+
+    rt.click("zoom-in");
+    rt.click("zoom-in");
+    settle(&mut rt);
+    assert!((rt.state.zoom - 1.5625).abs() < 1e-4, "{}", rt.state.zoom);
+    let before = ViewMap::new(&rt.state).origin;
+    drag(&mut rt, [700.0, 300.0], [600.0, 280.0]);
+    let after = ViewMap::new(&rt.state).origin;
+    assert!(after[0] < before[0] - 20.0, "panned: {before:?} -> {after:?}");
+    // Far past the edge: stops at it.
+    for _ in 0..4 {
+        drag(&mut rt, [300.0, 270.0], [900.0, 270.0]);
+    }
+    assert!(inside(&rt));
+    assert!(ViewMap::new(&rt.state).origin[0].abs() < 0.5, "left edge at the view's left edge");
+
+    // Locked: dragging empty space no longer moves it; the buttons and keys still work.
+    key(&mut rt, Key::Text("l".into()), false);
+    assert!(rt.state.view_locked);
+    let o = ViewMap::new(&rt.state).origin;
+    drag(&mut rt, [700.0, 300.0], [500.0, 200.0]);
+    assert_eq!(ViewMap::new(&rt.state).origin, o, "locked");
+    key(&mut rt, Key::Command('1'), true);
+    assert!((ViewMap::new(&rt.state).scale - 1.0).abs() < 1e-3, "1:1");
+    shot(&mut rt, "view-zoomed");
+    key(&mut rt, Key::Command('0'), true);
+    assert_eq!((rt.state.zoom, rt.state.pan), (1.0, [0.0, 0.0]), "fit");
+    rt.click("view-lock");
+    settle(&mut rt);
+    assert!(!rt.state.view_locked);
+    for _ in 0..6 {
+        rt.click("zoom-out");
+        settle(&mut rt);
+    }
+    assert!((rt.state.zoom - rt.state.zoom_min()).abs() < 1e-4, "stops at the lowest zoom");
+    assert!(rt.state.zoom_min() >= 1.0 / ViewMap::fit(&rt.state) - 1e-4, "never smaller than 1:1 or fit");
+}
+
+/// What a pitch model would have found in the test frame: the visible keypoints (one of them
+/// 25 px off and left out, as the automatic fit does) and part of the penalty box's far side.
+fn with_detections(p: &Path) -> usize {
+    use football_notes_core::document::{CalLine, CalPoint};
+    use football_notes_core::pitch;
+    let mut doc = Document::load(p).unwrap();
+    let cal = doc.calibration.as_mut().unwrap();
+    let cam = cal.camera;
+    for id in 1..=73 {
+        let Some(q) = pitch::keypoint(id).and_then(|w| cam.project(&w)) else { continue };
+        if q.x > 10.0 && q.x < 950.0 && q.y > 10.0 && q.y < 530.0 && !pitch::GOAL_TOP_KEYPOINTS.contains(&id) {
+            cal.points.push(CalPoint { id, image: [q.x, q.y], detected: [q.x, q.y], used: true });
+        }
+    }
+    let bad = cal.points.len() / 2;
+    cal.points[bad].image[0] += 25.0;
+    cal.points[bad].detected = cal.points[bad].image;
+    cal.points[bad].used = false;
+    let (a, b) = (cam.project(&Point3::new(-50.0, 20.16, 0.0)).unwrap(), cam.project(&Point3::new(-40.0, 20.16, 0.0)).unwrap());
+    cal.lines.push(CalLine { id: 3, a: [a.x, a.y], b: [b.x, b.y], detected: [[a.x, a.y], [b.x, b.y]], used: true });
+    doc.save(p).unwrap();
+    bad
+}
+
+#[test]
+fn fixing_the_camera_by_hand() {
+    use football_notes_core::pitch;
+    let dir = tmp("camera");
+    let p = project(&dir, "frame");
+    let bad = with_detections(&p);
+    let mut rt = runtime(&dir);
+    rt.update(|g, _| crate::files::open(g, &p));
+    settle(&mut rt);
+    key(&mut rt, Key::Text("c".into()), false);
+    assert_eq!(rt.state.tool, crate::edit::Tool::Camera);
+    assert!(rt.find("s-camera").is_some(), "the camera panel");
+    let cal = rt.state.doc.calibration.clone().unwrap();
+    let (id, from) = (cal.points[bad].id, cal.points[bad].image);
+    let truth = cal.camera.project(&pitch::keypoint(id).unwrap()).unwrap();
+    assert!(cal.points.len() >= 6, "{} points in view", cal.points.len());
+
+    // Drag the bad point onto the mark: used again, the fit still good.
+    drag(&mut rt, from, [truth.x, truth.y]);
+    let cal = rt.state.doc.calibration.clone().unwrap();
+    let pt = cal.points.iter().find(|x| x.id == id).unwrap();
+    assert!(pt.moved() && (pt.image[0] - truth.x).abs() < 1.0, "{:?} {:?}", pt.image, rt.state.error);
+    assert!(cal.rms_error < 1.0, "{}", cal.rms_error);
+    assert!(rt.find(&format!("fix-point-{id}")).is_some(), "listed as a hand fix");
+
+    // Grab the front of the penalty box between the points and drop it 8 px to the left: a pin,
+    // and the line moves towards it.
+    let on_line = cal.camera.project(&Point3::new(-36.0, 3.5, 0.0)).unwrap();
+    assert!(on_line.y < 530.0 && on_line.x > 0.0 && on_line.x < 950.0, "the box is in view: {on_line}");
+    let near = &pitch::marking_polylines()[1];
+    let target = [on_line.x - 8.0, on_line.y];
+    drag(&mut rt, [on_line.x, on_line.y], target);
+    let cal = rt.state.doc.calibration.clone().unwrap();
+    assert_eq!(cal.pins.len(), 1, "{:?}", rt.state.error);
+    assert_eq!(pitch::MARKING_NAMES[cal.pins[0].marking], "Left penalty box, front");
+    let d = football_notes_vision::calibrate::marking_distance(&cal.camera, near, nalgebra::Point2::new(target[0], target[1])).unwrap().abs();
+    assert!(d < 7.0, "the line came towards the pin: {d} px left");
+    shot(&mut rt, "camera-fix");
+
+    // Remove the pin, then undo that; then everything back to the automatic fit.
+    rt.click("fix-pin-0-undo");
+    settle(&mut rt);
+    assert!(rt.state.doc.calibration.as_ref().unwrap().pins.is_empty());
+    key(&mut rt, Key::Command('z'), true);
+    assert_eq!(rt.state.doc.calibration.as_ref().unwrap().pins.len(), 1, "undo brings the pin back");
+    rt.click("cam-reset");
+    settle(&mut rt);
+    let cal = rt.state.doc.calibration.clone().unwrap();
+    assert!(cal.pins.is_empty() && cal.points.iter().all(|x| !x.moved()), "{:?}", rt.state.error);
+    assert_eq!(cal.points.len(), rt.state.doc.calibration.as_ref().unwrap().points.len(), "no point thrown away");
+    assert!(rt.duplicate_keys().is_empty(), "{:?}", rt.duplicate_keys());
+}
+
+/// The camera view on the Fulham v Brentford frame with the real pitch model (skipped without
+/// the models or the sample): `target/tmp/gui-camera-real.png`.
+#[test]
+fn the_camera_view_on_a_real_frame() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let (models, frame) = (root.join("models"), root.join("samples/frames/motd1212-ful-bre-3720.png"));
+    if !models.join("pnlcalib").is_dir() || !frame.is_file() {
+        eprintln!("skipped: no models or sample frame");
+        return;
+    }
+    let dir = tmp("camera-real");
+    std::fs::copy(&frame, dir.join("frame.png")).unwrap();
+    let app = App::new(Config { models, providers: football_notes_vision::runtime::default_providers(), preview_width: 0 });
+    let gui = Gui::new(Arc::new(Mutex::new(app)), false);
+    let mut rt = Runtime::new(gui, crate::view, SIZE, Env::new(true, 1.0));
+    rt.on_key = Some(crate::on_key);
+    settle(&mut rt);
+    let p = dir.join("frame.png");
+    rt.update(|g, _| crate::files::open(g, &p));
+    settle(&mut rt);
+    let cal = rt.state.doc.calibration.clone().unwrap_or_else(|| panic!("camera found: {:?}", rt.state.error));
+    assert!(!cal.points.is_empty() && !cal.lines.is_empty(), "the model's points are kept");
+    key(&mut rt, Key::Text("c".into()), false);
+    shot(&mut rt, "camera-real");
+    eprintln!("{} points ({} used), {} lines, error {:.2} px", cal.points.len(), cal.points.iter().filter(|p| p.used).count(), cal.lines.len(), cal.rms_error);
 }
 
 #[test]

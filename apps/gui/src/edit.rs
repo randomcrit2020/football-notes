@@ -24,10 +24,12 @@ pub enum Tool {
     Label,
     Spotlight,
     Freehand,
+    /// Shows how the camera fits the pitch and fixes it by hand.
+    Camera,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 11] = [
+    pub const ALL: [Tool; 12] = [
         Tool::Select,
         Tool::Ring,
         Tool::Arrow(LineKind::Solid),
@@ -39,6 +41,7 @@ impl Tool {
         Tool::Label,
         Tool::Spotlight,
         Tool::Freehand,
+        Tool::Camera,
     ];
 
     pub fn name(self) -> &'static str {
@@ -54,6 +57,7 @@ impl Tool {
             Tool::Label => "Label",
             Tool::Spotlight => "Spotlight",
             Tool::Freehand => "Freehand",
+            Tool::Camera => "Camera",
         }
     }
 
@@ -71,6 +75,7 @@ impl Tool {
             Tool::Label => "t",
             Tool::Spotlight => "s",
             Tool::Freehand => "f",
+            Tool::Camera => "c",
         }
     }
 
@@ -91,6 +96,7 @@ impl Tool {
             Tool::Label => "Click a player to name them.",
             Tool::Spotlight => "Drag over the area to keep lit.",
             Tool::Freehand => "Draw with the mouse.",
+            Tool::Camera => "How the camera fits: drag a dot or a line end to where it really is, or a yellow pitch line onto the real one.",
         }
     }
 }
@@ -179,7 +185,7 @@ pub fn build(tool: Tool, points: &[Px], doc: &Document) -> Option<Value> {
         Space::Screen => "screen",
     };
     let shape = match tool {
-        Tool::Select => return None,
+        Tool::Select | Tool::Camera => return None,
         Tool::Ring => {
             let center = m.snap(first, space)?;
             // Dragging sets the radius; a click uses the default (1 m, or 30 px on screen).
@@ -451,7 +457,7 @@ mod tests {
 
     fn calibrated() -> Document {
         let camera = Camera::look_at(Point3::new(-8.0, -62.0, 21.0), Point3::new(-30.0, 2.0, 0.0), 1050.0, Vector2::new(480.0, 270.0));
-        Document { calibration: Some(Calibration { model: "manual".into(), image_size: [960, 540], camera, rms_error: 0.0 }), ..Document::default() }
+        Document { calibration: Some(Calibration::new("manual", [960, 540], camera, 0.0)), ..Document::default() }
     }
 
     fn px_of(doc: &Document, p: Px) -> Px {
