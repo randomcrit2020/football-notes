@@ -5,8 +5,10 @@
 //! blue when moved by hand), each with a tick to where the camera puts it. Cyan: the pitch lines
 //! the model found. Magenta: pins, markings dragged by hand onto the picture.
 //!
-//! Drag a dot or a line end to where it really is, or grab a yellow marking and drop it on the
-//! real line. Nothing is ever switched off; every fix can be put back from the panel.
+//! Drag a dot or a line end to where it really is. A straight pitch line shows two square handles
+//! when the pointer is on it: drag one to turn the line around the other, or drag the line itself
+//! to move it sideways; either way it is held by two pins (magenta) that can be moved again.
+//! Nothing is ever switched off; every fix can be put back from the panel.
 
 use football_notes_core::Camera;
 use football_notes_core::document::Calibration;
@@ -36,9 +38,126 @@ fn clipping() {
 pub enum Grab {
     Point(usize),
     LineEnd(usize, usize),
+    /// A pin on a curve (one point each).
     Pin(usize),
-    /// A pitch marking (`pitch::marking_polylines` index): dropping it makes a pin.
+    /// A pitch marking (`pitch::marking_polylines` index): a straight one moves sideways keeping
+    /// its direction; a curve gets a pin where it is dropped.
     Marking(usize),
+    /// One of a straight marking's two handles (0 or 1): the line turns around the other one.
+    Handle(usize, usize),
+}
+
+fn straight(marking: usize) -> bool {
+    pitch::marking_polylines().get(marking).is_some_and(|m| m.len() == 2)
+}
+
+/// A straight marking's two handles (picture pixels), each with the pin it is, if any: its pins
+/// when it has two, else points a quarter and three quarters along its part in the picture (with
+/// one pin, that pin and the farther of those).
+fn handles(v: &View, marking: usize) -> Option<[(Px, Option<usize>); 2]> {
+    let m = &pitch::marking_polylines()[marking];
+    if m.len() != 2 {
+        return None;
+    }
+    let pins: Vec<usize> = v.cal.pins.iter().enumerate().filter(|(_, p)| p.marking == marking).map(|(i, _)| i).collect();
+    if pins.len() >= 2 {
+        return Some([(v.pic(v.cal.pins[pins[0]].image), Some(pins[0])), (v.pic(v.cal.pins[pins[1]].image), Some(pins[1]))]);
+    }
+    let (a, b) = v.cam.project_segment(&m[0], &m[1])?;
+    let (a, b) = clip([a.x, a.y], [b.x, b.y], v.size[0], v.size[1])?;
+    let along = |t: f64| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    let (q1, q3) = (along(0.25), along(0.75));
+    Some(match pins.first() {
+        Some(&i) => {
+            let p = v.pic(v.cal.pins[i].image);
+            [(p, Some(i)), (if dist(q1, p) > dist(q3, p) { q1 } else { q3 }, None)]
+        }
+        None => [(q1, None), (q3, None)],
+    })
+}
+
+/// The hand fix behind `grab`, if it is one: a pin (`Pin(index)`), a moved keypoint
+/// (`Point(id)`) or a moved detected line (`LineEnd(id, 0)`).
+fn manual(v: &View, grab: Grab) -> Option<Grab> {
+    match grab {
+        Grab::Handle(m, end) => handles(v, m)?[end].1.map(Grab::Pin),
+        Grab::Pin(i) => Some(Grab::Pin(i)),
+        Grab::Point(id) => v.cal.points.iter().find(|p| p.id == id && p.moved()).map(|_| Grab::Point(id)),
+        Grab::LineEnd(id, _) => v.cal.lines.iter().find(|l| l.id == id && l.moved()).map(|_| Grab::LineEnd(id, 0)),
+        Grab::Marking(_) => None,
+    }
+}
+
+/// The edit that removes hand fix `sel` (a pin goes, a point or line goes back to where the
+/// model found it).
+fn removal(sel: Grab) -> Option<Value> {
+    match sel {
+        Grab::Pin(index) => Some(json!({"op": "unpin", "index": index})),
+        Grab::Point(id) => Some(json!({"op": "reset_point", "id": id})),
+        Grab::LineEnd(id, _) => Some(json!({"op": "reset_line", "id": id})),
+        _ => None,
+    }
+}
+
+/// What is under `p` for a right-click: the grab and the hand fix it is, if one.
+pub fn target_at(g: &Gui, p: Px, scale: f32) -> Option<(Grab, Option<Grab>)> {
+    let v = View::new(g)?;
+    let grab = grab_at(&v, p, (GRAB / scale) as f64)?;
+    Some((grab, manual(&v, grab)))
+}
+
+pub fn any_fixes(g: &Gui) -> bool {
+    g.doc.calibration.as_ref().is_some_and(|c| !c.pins.is_empty() || c.points.iter().any(|p| p.moved()) || c.lines.iter().any(|l| l.moved()))
+}
+
+/// Removes hand fix `fix` (a pin goes; a point or line goes back to where the model found it).
+pub fn remove_fix(g: &mut Gui, fix: Grab) {
+    g.camera_selected = None;
+    if let Some(edit) = removal(fix) {
+        g.exec("adjust_camera", json!({"edits": [edit]}), None);
+    }
+}
+
+/// Delete / Backspace in the Camera tool: removes the selected hand fix.
+pub fn delete_selected(g: &mut Gui) {
+    if let Some(edit) = g.camera_selected.take().and_then(removal) {
+        g.exec("adjust_camera", json!({"edits": [edit]}), None);
+    }
+}
+
+/// Where a hand fix is in the picture, for its selection ring.
+fn manual_at(v: &View, sel: Grab) -> Option<Px> {
+    match sel {
+        Grab::Pin(i) => v.cal.pins.get(i).map(|p| v.pic(p.image)),
+        Grab::Point(id) => v.cal.points.iter().find(|p| p.id == id).map(|p| v.pic(p.image)),
+        Grab::LineEnd(id, _) => v.cal.lines.iter().find(|l| l.id == id).map(|l| v.pic([(l.a[0] + l.b[0]) / 2.0, (l.a[1] + l.b[1]) / 2.0])),
+        _ => None,
+    }
+}
+
+/// Where the two handles are while `grab` is dragged from `from` to `at`.
+fn moved_handles(h: [(Px, Option<usize>); 2], grab: Grab, from: Px, at: Px) -> [Px; 2] {
+    let mut pos = [h[0].0, h[1].0];
+    match grab {
+        Grab::Handle(_, end) => pos[end] = at,
+        Grab::Marking(_) => {
+            let d = [at[0] - from[0], at[1] - from[1]];
+            pos = pos.map(|p| [p[0] + d[0], p[1] + d[1]]);
+        }
+        _ => {}
+    }
+    pos
+}
+
+/// The line through `a` and `b` across the whole picture.
+fn across(v: &View, a: Px, b: Px) -> Option<(Px, Px)> {
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let n = (d[0] * d[0] + d[1] * d[1]).sqrt();
+    if n < 1e-6 {
+        return None;
+    }
+    let far = (v.size[0] + v.size[1]) * 2.0 / n;
+    clip([a[0] - d[0] * far, a[1] - d[1] * far], [a[0] + d[0] * far, a[1] + d[1] * far], v.size[0], v.size[1])
 }
 
 /// The calibration and its camera in the picture's pixels (they match unless the picture was
@@ -118,10 +237,20 @@ fn dist(a: Px, b: Px) -> f64 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt()
 }
 
-/// What is under `p` (picture pixels): pins, then dots, then line ends, then markings.
+/// What is under `p` (picture pixels): handles of hand-placed lines and pins, then dots, then
+/// line ends, then markings (and the handles of the one under the pointer).
 fn grab_at(v: &View, p: Px, reach: f64) -> Option<Grab> {
     let near = |q: Px| dist(q, p) <= reach;
-    if let Some(i) = v.cal.pins.iter().position(|x| near(v.pic(x.image))) {
+    let mut pinned: Vec<usize> = v.cal.pins.iter().map(|x| x.marking).filter(|m| straight(*m)).collect();
+    pinned.dedup();
+    for m in pinned {
+        if let Some(h) = handles(v, m)
+            && let Some(end) = (0..2).find(|e| near(h[*e].0))
+        {
+            return Some(Grab::Handle(m, end));
+        }
+    }
+    if let Some(i) = v.cal.pins.iter().position(|x| !straight(x.marking) && near(v.pic(x.image))) {
         return Some(Grab::Pin(i));
     }
     if let Some(x) = v.cal.points.iter().filter(|x| near(v.pic(x.image))).min_by(|a, b| dist(v.pic(a.image), p).total_cmp(&dist(v.pic(b.image), p))) {
@@ -141,7 +270,10 @@ fn grab_at(v: &View, p: Px, reach: f64) -> Option<Grab> {
         .filter_map(|(i, m)| marking_distance(&v.cam, m, at).map(|d| (i, d.abs())))
         .filter(|(i, d)| *d <= reach && on_screen_part(v, &pitch::marking_polylines()[*i], p, reach))
         .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(i, _)| Grab::Marking(i))
+        .map(|(i, _)| match handles(v, i).and_then(|h| (0..2).find(|e| dist(h[*e].0, p) <= reach * 1.5)) {
+            Some(end) => Grab::Handle(i, end),
+            None => Grab::Marking(i),
+        })
 }
 
 /// For a straight marking the distance is to the infinite line: only count a grab near the
@@ -160,6 +292,9 @@ fn on_screen_part(v: &View, m: &[Point3<f64>], p: Px, reach: f64) -> bool {
 pub fn down(g: &mut Gui, m: &ViewMap, p: Px, view: [f32; 2]) {
     let reach = (GRAB / m.scale) as f64;
     let grab = View::new(g).and_then(|v| grab_at(&v, p, reach));
+    if grab.is_none() {
+        g.camera_selected = None;
+    }
     g.gesture = Some(match grab {
         Some(grab) => Gesture::Camera { grab, from: p, at: p, moved: false },
         None if g.view_locked => return,
@@ -170,19 +305,38 @@ pub fn down(g: &mut Gui, m: &ViewMap, p: Px, view: [f32; 2]) {
     });
 }
 
-pub fn release(g: &mut Gui, grab: Grab, at: Px, moved: bool) {
+pub fn release(g: &mut Gui, grab: Grab, from: Px, at: Px, moved: bool) {
+    let Some(v) = View::new(g) else { return };
     if !moved {
+        // A click picks a hand-placed point (Delete removes it).
+        let sel = manual(&v, grab);
+        g.camera_selected = sel;
         return;
     }
-    let Some(v) = View::new(g) else { return };
     let to = v.cal_px(at);
-    let edit = match grab {
-        Grab::Point(id) => json!({"op": "move_point", "id": id, "to": to}),
-        Grab::LineEnd(id, end) => json!({"op": "move_line_end", "id": id, "end": end, "to": to}),
-        Grab::Pin(index) => json!({"op": "move_pin", "index": index, "to": to}),
-        Grab::Marking(marking) => json!({"op": "pin", "marking": marking, "at": to}),
+    let edits = match grab {
+        Grab::Point(id) => vec![json!({"op": "move_point", "id": id, "to": to})],
+        Grab::LineEnd(id, end) => vec![json!({"op": "move_line_end", "id": id, "end": end, "to": to})],
+        Grab::Pin(index) => vec![json!({"op": "move_pin", "index": index, "to": to})],
+        Grab::Handle(m, _) | Grab::Marking(m) if straight(m) => {
+            // Two pins hold the line: the ones it has move, missing ones are added (after the
+            // moves, so the indices stay right).
+            let Some(h) = handles(&v, m) else { return };
+            let pos = moved_handles(h, grab, from, at);
+            let mut moves = Vec::new();
+            let mut adds = Vec::new();
+            for k in 0..2 {
+                match h[k].1 {
+                    Some(index) => moves.push(json!({"op": "move_pin", "index": index, "to": v.cal_px(pos[k])})),
+                    None => adds.push(json!({"op": "pin", "marking": m, "at": v.cal_px(pos[k])})),
+                }
+            }
+            moves.into_iter().chain(adds).collect()
+        }
+        Grab::Handle(m, _) | Grab::Marking(m) => vec![json!({"op": "pin", "marking": m, "at": to})],
     };
-    g.exec("adjust_camera", json!({"edits": [edit]}), None);
+    g.camera_selected = None;
+    g.exec("adjust_camera", json!({"edits": edits}), None);
 }
 
 const YELLOW: Color = Color { r: 1.0, g: 0.86, b: 0.1, a: 0.9 };
@@ -193,6 +347,11 @@ const BLUE: Color = Color { r: 0.35, g: 0.55, b: 1.0, a: 1.0 };
 const MAGENTA: Color = Color { r: 1.0, g: 0.3, b: 0.9, a: 1.0 };
 const GREY: Color = Color { r: 0.75, g: 0.75, b: 0.75, a: 0.9 };
 const SHADOW: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.65 };
+
+fn square(s: Shape, c: [f32; 2], r: f32, col: Color) -> Shape {
+    let pts = |r: f32| vec![[c[0] - r, c[1] - r], [c[0] + r, c[1] - r], [c[0] + r, c[1] + r], [c[0] - r, c[1] + r], [c[0] - r, c[1] - r]];
+    s.stroke(pts(r), 4.0, SHADOW).stroke(pts(r), 2.0, col)
+}
 
 fn dot(s: Shape, v: [f32; 2], size: f32, c: Color, hollow: bool) -> Shape {
     let s = s.line(v, v, size + 3.0, LineCap::Round, SHADOW).line(v, v, size, LineCap::Round, c);
@@ -207,18 +366,46 @@ pub fn overlay(g: &Gui, m: &ViewMap, mut s: Shape) -> Shape {
     };
     let hover = g.hover.and_then(|p| grab_at(&v, p, (GRAB / m.scale) as f64));
     let view = |p: Px| m.to_view(p);
+    let marking_of = |g: Option<Grab>| match g {
+        Some(Grab::Marking(m) | Grab::Handle(m, _)) => Some(m),
+        _ => None,
+    };
+    let held = marking_of(dragging.map(|d| d.0));
+    let lit = held.or(marking_of(hover));
     // The markings where the camera puts them; the one held follows the pointer.
     for (i, mk) in pitch::marking_polylines().iter().enumerate() {
-        let held = matches!(dragging, Some((Grab::Marking(x), _, _)) if x == i);
-        let lit = held || hover == Some(Grab::Marking(i));
+        let on = lit == Some(i);
         for run in v.marking(mk) {
-            s = s.stroke(run.iter().map(|p| view(*p)).collect::<Vec<_>>(), if lit { 2.5 } else { 1.5 }, Color { a: if held { 0.35 } else { YELLOW.a }, ..YELLOW });
+            s = s.stroke(run.iter().map(|p| view(*p)).collect::<Vec<_>>(), if on { 2.5 } else { 1.5 }, Color { a: if held == Some(i) { 0.35 } else { YELLOW.a }, ..YELLOW });
             if let Some((Grab::Marking(x), from, at)) = dragging
                 && x == i
+                && !straight(i)
             {
                 let d = [at[0] - from[0], at[1] - from[1]];
                 s = s.stroke(run.iter().map(|p| view([p[0] + d[0], p[1] + d[1]])).collect::<Vec<_>>(), 2.5, YELLOW);
             }
+        }
+    }
+    // Straight lines held by two handles: hand-placed ones (magenta, through their pins), the one
+    // under the pointer (yellow squares on it), and the one being dragged (its new line).
+    let mut shown: Vec<usize> = v.cal.pins.iter().map(|p| p.marking).filter(|m| straight(*m)).collect();
+    shown.extend(lit.filter(|m| straight(*m)));
+    shown.sort();
+    shown.dedup();
+    for m in shown {
+        let Some(h) = handles(&v, m) else { continue };
+        let pos = match dragging {
+            Some((grab, from, at)) if held == Some(m) => moved_handles(h, grab, from, at),
+            _ => [h[0].0, h[1].0],
+        };
+        let placed = h.iter().all(|x| x.1.is_some()) || held == Some(m);
+        if placed && let Some((a, b)) = across(&v, pos[0], pos[1]) {
+            s = s.line(view(a), view(b), if held == Some(m) { 2.5 } else { 1.5 }, LineCap::Round, if held == Some(m) { YELLOW } else { Color { a: 0.85, ..MAGENTA } });
+        }
+        for (end, p) in pos.into_iter().enumerate() {
+            let c = if h[end].1.is_some() { MAGENTA } else { YELLOW };
+            let big = hover == Some(Grab::Handle(m, end)) || matches!(dragging, Some((Grab::Handle(x, e), _, _)) if x == m && e == end);
+            s = square(s, view(p), if big { 7.0 } else { 5.0 }, c);
         }
     }
     // Detected lines.
@@ -264,8 +451,8 @@ pub fn overlay(g: &Gui, m: &ViewMap, mut s: Shape) -> Shape {
         let big = hover == Some(Grab::Point(p.id)) || matches!(dragging, Some((Grab::Point(id), _, _)) if id == p.id);
         s = dot(s, view(at), if big { 12.0 } else { 9.0 }, c, hollow);
     }
-    // Pins.
-    for (i, p) in v.cal.pins.iter().enumerate() {
+    // Pins on curves (straight lines' pins are their handles, above).
+    for (i, p) in v.cal.pins.iter().enumerate().filter(|(_, p)| !straight(p.marking)) {
         let mut at = v.pic(p.image);
         if let Some((Grab::Pin(x), _, to)) = dragging
             && x == i
@@ -275,6 +462,17 @@ pub fn overlay(g: &Gui, m: &ViewMap, mut s: Shape) -> Shape {
         let c = view(at);
         s = s.line([c[0] - 6.0, c[1] - 6.0], [c[0] + 6.0, c[1] + 6.0], 2.0, LineCap::Round, MAGENTA).line([c[0] - 6.0, c[1] + 6.0], [c[0] + 6.0, c[1] - 6.0], 2.0, LineCap::Round, MAGENTA);
         s = dot(s, c, if hover == Some(Grab::Pin(i)) { 9.0 } else { 6.0 }, MAGENTA, false);
+    }
+    // The selected hand fix: a white ring.
+    if dragging.is_none()
+        && let Some(at) = g.camera_selected.and_then(|sel| manual_at(&v, sel))
+    {
+        let c = view(at);
+        let ring = |r: f32| (0..=24).map(|i| {
+            let t = i as f32 / 24.0 * std::f32::consts::TAU;
+            [c[0] + r * t.cos(), c[1] + r * t.sin()]
+        }).collect::<Vec<_>>();
+        s = s.stroke(ring(12.0), 4.5, SHADOW).stroke(ring(12.0), 2.5, Color::WHITE);
     }
     s
 }
@@ -291,6 +489,8 @@ pub fn hover_text(g: &Gui, p: Px, scale: f32) -> Option<String> {
         }
         Grab::LineEnd(id, _) => format!("Detected {}: drag an end onto the real line.", pitch::MARKING_NAMES.get(id - 1).copied().unwrap_or("line").to_lowercase()),
         Grab::Pin(i) => format!("Pin on the {}: drag to move it; remove it from the panel.", pitch::MARKING_NAMES[v.cal.pins[i].marking].to_lowercase()),
+        Grab::Handle(m, _) => format!("{}: drag this handle to turn the line around the other one.", pitch::MARKING_NAMES[m]),
+        Grab::Marking(i) if straight(i) => format!("{}: drag to move it sideways, or drag a square handle to turn it.", pitch::MARKING_NAMES[i]),
         Grab::Marking(i) => format!("{}: drag it onto the real line.", pitch::MARKING_NAMES[i]),
     })
 }
@@ -333,31 +533,51 @@ pub fn inspector(g: &Gui, k: &Kit) -> Vec<El> {
             .key("calibrate"),
     );
     let legend = vec![
-        swatch(YELLOW, false, "Pitch lines where the camera puts them: drag one onto the real line", "leg-marking"),
+        swatch(YELLOW, false, "Pitch lines where the camera puts them: drag one to move it sideways, or a square handle to turn it", "leg-marking"),
         swatch(GREEN, false, "Point found and on the mark", "leg-good"),
         swatch(ORANGE, false, "Point found, a few pixels off", "leg-off"),
         swatch(GREY, true, "Left out by the automatic fit (move it to use it)", "leg-out"),
         swatch(BLUE, false, "Moved by hand", "leg-moved"),
         swatch(CYAN, false, "Line found by the model: drag its ends", "leg-line"),
-        swatch(MAGENTA, false, "Pin: a line dragged by hand", "leg-pin"),
+        swatch(MAGENTA, false, "Lines placed by hand, held by two square handles", "leg-pin"),
     ];
     // Hand fixes, each one can be put back.
+    let sel = g.camera_selected;
     let mut fixes = Vec::new();
     for p in cal.points.iter().filter(|p| p.moved()) {
         let id = p.id;
-        fixes.push(fix_row(k, format!("fix-point-{id}"), format!("Keypoint {id} moved"), json!({"op": "reset_point", "id": id}), "Put back"));
+        fixes.push(fix_row(k, format!("fix-point-{id}"), format!("Keypoint {id} moved"), Grab::Point(id), sel, "Put back"));
     }
     for l in cal.lines.iter().filter(|l| l.moved()) {
         let id = l.id;
         let name = pitch::MARKING_NAMES.get(id - 1).copied().unwrap_or("Line");
-        fixes.push(fix_row(k, format!("fix-line-{id}"), format!("{name} (found) moved"), json!({"op": "reset_line", "id": id}), "Put back"));
+        fixes.push(fix_row(k, format!("fix-line-{id}"), format!("{name} (found) moved"), Grab::LineEnd(id, 0), sel, "Put back"));
     }
+    // Pins by marking: a straight line placed by hand is one fix (its two pins).
     let markings = pitch::marking_polylines();
-    for (i, p) in cal.pins.iter().enumerate() {
-        let off = markings.get(p.marking).and_then(|m| marking_distance(&cal.camera, m, Point2::new(p.image[0], p.image[1]))).map(f64::abs).unwrap_or(f64::NAN);
-        fixes.push(fix_row(k, format!("fix-pin-{i}"), format!("{} pinned · {off:.1} px", pitch::MARKING_NAMES[p.marking]), json!({"op": "unpin", "index": i}), "Remove"));
+    let mut seen: Vec<usize> = cal.pins.iter().map(|p| p.marking).collect();
+    seen.sort();
+    seen.dedup();
+    for m in seen {
+        let idx: Vec<usize> = cal.pins.iter().enumerate().filter(|(_, p)| p.marking == m).map(|(i, _)| i).collect();
+        let off = idx
+            .iter()
+            .filter_map(|&i| markings.get(m).and_then(|mk| marking_distance(&cal.camera, mk, Point2::new(cal.pins[i].image[0], cal.pins[i].image[1]))).map(f64::abs))
+            .fold(0.0f64, f64::max);
+        let text = match (straight(m), idx.len()) {
+            (true, 1) => format!("{}: one point (drag a handle to set its direction) · {off:.1} px", pitch::MARKING_NAMES[m]),
+            (true, _) => format!("{}: placed by hand · {off:.1} px", pitch::MARKING_NAMES[m]),
+            (false, n) => format!("{}: {n} {} · {off:.1} px", pitch::MARKING_NAMES[m], if n == 1 { "pin" } else { "pins" }),
+        };
+        // Highest index first, so each removal leaves the rest where they are.
+        let edits: Vec<Value> = idx.iter().rev().map(|i| json!({"op": "unpin", "index": i})).collect();
+        fixes.push(group_row(k, format!("fix-marking-{m}"), text, edits));
+        for (n, &i) in idx.iter().enumerate() {
+            let p = cal.pins[i].image;
+            fixes.push(fix_row(k, format!("fix-pin-{i}"), format!("    point {} at {:.0}, {:.0}", n + 1, p[0], p[1]), Grab::Pin(i), sel, "Delete"));
+        }
     }
-    let mut hand = vec![small(if fixes.is_empty() { "None yet. Drag a point, a line end or a yellow line." } else { "Each fix refits the camera; Undo takes one back." }).wrap()];
+    let mut hand = vec![small(if fixes.is_empty() { "None yet. Drag a point, a line end, a yellow line or its square handles." } else { "Click a hand-placed point here or in the picture to select it; Delete removes it. Each change refits the camera; Undo takes one back." }).wrap()];
     let any = !fixes.is_empty();
     hand.extend(fixes);
     if any {
@@ -370,11 +590,54 @@ fn row_kv(key: &str, name: &str, value: String) -> El {
     rune::row().key(key.to_string()).gap(8.0).child(small(name.to_string()).w(56.0)).child(label(value).wrap().grow(1.0).min_w(0.0).shrink())
 }
 
-fn fix_row(k: &Kit, key: String, text: String, edit: Value, action: &str) -> El {
+/// One hand fix: click it to select it in the picture; the button removes it.
+fn fix_row(k: &Kit, key: String, text: String, fix: Grab, sel: Option<Grab>, action: &str) -> El {
+    let on = sel == Some(fix);
+    rune::row()
+        .key(key.clone())
+        .gap(8.0)
+        .px(4.0)
+        .radius(4.0)
+        .center_y()
+        .fill(if on { Color { a: 0.22, ..accent() } } else { Color::TRANSPARENT })
+        .hover_fill(card_hover())
+        .child(
+            label(text)
+                .wrap()
+                .grow(1.0)
+                .min_w(0.0)
+                .shrink()
+                .role("button")
+                .key(format!("{key}-select"))
+                .on_press(move |g: &mut Gui| g.camera_selected = Some(fix)),
+        )
+        .child(
+            Button::new(action.to_string())
+                .on_press(move |g: &mut Gui| {
+                    g.camera_selected = None;
+                    if let Some(edit) = removal(fix) {
+                        g.exec("adjust_camera", json!({"edits": [edit]}), None);
+                    }
+                })
+                .build(k)
+                .key(format!("{key}-undo")),
+        )
+}
+
+/// A line placed by hand (its pins listed below it): the button removes them all.
+fn group_row(k: &Kit, key: String, text: String, edits: Vec<Value>) -> El {
     rune::row()
         .key(key.clone())
         .gap(8.0)
         .center_y()
         .child(label(text).wrap().grow(1.0).min_w(0.0).shrink())
-        .child(Button::new(action.to_string()).on_press(move |g: &mut Gui| g.exec("adjust_camera", json!({"edits": [edit.clone()]}), None)).build(k).key(format!("{key}-undo")))
+        .child(
+            Button::new("Remove")
+                .on_press(move |g: &mut Gui| {
+                    g.camera_selected = None;
+                    g.exec("adjust_camera", json!({"edits": edits.clone()}), None);
+                })
+                .build(k)
+                .key(format!("{key}-undo")),
+        )
 }

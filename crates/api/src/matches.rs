@@ -307,14 +307,7 @@ impl App {
 
     pub(crate) fn list_fonts(&mut self) -> Result<Output, ApiError> {
         let cache = crate::fonts::cache_dir();
-        let mut installed: Vec<String> = std::fs::read_dir(&cache)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| std::fs::read_to_string(e.path().join("METADATA.pb")).ok())
-            .filter_map(|t| crate::fonts::parse_metadata(&t).0)
-            .collect();
-        installed.sort();
+        let installed = crate::fonts::downloaded();
         plain(json!({"downloaded": installed, "folder": cache.display().to_string(), "missing": self.font_problems}))
     }
 }

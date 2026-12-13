@@ -225,7 +225,16 @@ watch; its changes show up straight away. `--models` and `--device` work as in t
   D distance, T label, S spotlight, F freehand, C camera), inspector on the right. Drawings snap
   to a player's feet, are placed on the pitch when the camera is known, and can be dragged by
   their handles or moved whole. Click a player to change their team or give them a ring or a
-  name. Ctrl+Z / Ctrl+Y, Delete, Ctrl+S, Ctrl+O, Ctrl+E export.
+  name. Ctrl+Z / Ctrl+Y (the arrows in the top bar), Delete, Ctrl+S, Ctrl+O, Ctrl+E export.
+  In any drawing tool a click on a drawing selects it and its handles drag, so there is no need
+  to go back to V between drawings; a drag on empty grass draws. Double-click a label to edit
+  its text. A label's font is one dropdown: fonts in use, suggestions and downloaded Google
+  Fonts, plus "Google Font…" (type any fonts.google.com family; Enter downloads it once) and
+  "Font on this computer…".
+- **Right-click:** a menu for what is under the pointer. A drawing: edit text (labels), hide,
+  duplicate, layer, bring forward / send backward, delete. A player: name (or edit the name
+  label), ring, team or role. In the Camera tool: delete a hand-placed point, or put a moved one
+  back. Empty space: the view and the select tool. During a zone or link, right-click finishes it.
 - **Drawings list:** at the top of the right panel, every drawing grouped by layer (top first)
   with what it is ("Run arrow, 14 m", "Ring on (8) César Palacios"). Click one to select and
   edit it, ↑ ↓ to step through, Hide/Show per row (hidden drawings stay in the project but are
@@ -238,10 +247,13 @@ watch; its changes show up straight away. `--models` and `--device` work as in t
   camera puts them; dots are the keypoints the pitch model found (green on the mark, orange a few
   pixels off, hollow when the automatic fit left them out, blue when moved by hand), each with a
   tick to where the camera puts it; cyan lines are the lines the model found. If a line is
-  slightly off, drag a dot or a cyan line end to where it really is, or grab a yellow line (say
-  the near touchline) and drop it on the real one; the camera refits after each move, and every
-  drawing follows. The panel lists the hand fixes with Put back / Remove, and "Back to the
-  automatic fit". Nothing is thrown away: the model's points are kept in the project. API:
+  slightly off, drag a dot or a cyan line end to where it really is. A straight yellow line
+  shows two square handles under the pointer: drag one to turn the line around the other (to fix
+  its direction), or drag the line to move it sideways; it is then held by two magenta points
+  you can move again. The camera refits after each move, as far as the other points allow, and
+  every drawing follows. Click a hand-placed point (here or in the panel) to select it; Delete
+  or right-click removes it. The panel lists the hand fixes with Put back / Delete, and "Back to
+  the automatic fit". Nothing is thrown away: the model's points are kept in the project. API:
   `camera_info`, `adjust_camera`. Projects calibrated before this need "Find the camera again"
   to show the points (dragging yellow lines works either way).
 - **Gallery:** Ctrl+G or the Editor/Gallery switch. Thumbnails in article order with what each

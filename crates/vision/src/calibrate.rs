@@ -295,7 +295,7 @@ pub const OUTLIER_PX: f64 = 15.0;
 /// A detected line whose ends are further than this from the camera's line (1080p pixels).
 const LINE_OUTLIER_PX: f64 = 20.0;
 /// How much more a hand fix counts than one detected point.
-const HAND_WEIGHT: f64 = 4.0;
+const HAND_WEIGHT: f64 = 10.0;
 
 /// The project's calibration: the camera, plus every keypoint and line the model found and
 /// whether the fit uses it, so they can be shown and moved by hand.

@@ -273,6 +273,121 @@ fn the_drawings_list() {
     assert!(rt.duplicate_keys().is_empty(), "{:?}", rt.duplicate_keys());
 }
 
+/// Right-clicks the picture at frame point `p` and picks `item` from the menu that opens.
+fn menu_pick(rt: &mut Runtime<Gui>, p: [f64; 2], item: &str) {
+    let a = at(rt, p);
+    rt.secondary_down(a.0, a.1);
+    rt.secondary_up(a.0, a.1);
+    settle(rt);
+    assert!(rt.popup_menu().is_some(), "a menu opened at {p:?}");
+    rt.resolve_popup(Some(item)).unwrap();
+    settle(rt);
+}
+
+#[test]
+fn right_click_menus_and_grabbing_in_any_tool() {
+    use crate::edit::Tool;
+    use football_notes_core::annotation::{Layer, LineKind, Shape};
+    use football_notes_core::players::Role;
+    let dir = tmp("menus");
+    let p = project(&dir, "frame");
+    let mut rt = runtime(&dir);
+    rt.update(|g, _| crate::files::open(g, &p));
+    settle(&mut rt);
+    let on_pitch = |rt: &Runtime<Gui>, px: [f64; 2]| Mapping::new(&rt.state.doc).to_space(px, football_notes_core::annotation::Space::Pitch).unwrap();
+    let label_at = on_pitch(&rt, [250.0, 120.0]);
+    for args in [
+        json!({"annotation": {"type": "arrow", "start": [-20.0, 12.0], "end": [-8.0, 18.0], "layer": "over_players"}}),
+        json!({"annotation": {"type": "label", "text": "Nine", "target": label_at, "pointer": false, "layer": "top"}}),
+    ] {
+        rt.update(|g, _| g.exec("add_annotation", args, None));
+    }
+    settle(&mut rt);
+    let ids: Vec<String> = rt.state.doc.annotations.iter().map(|a| a.id.clone()).collect();
+    let (arrow, label) = (ids[0].clone(), ids[1].clone());
+    let mid = pitch_px(&rt, [-14.0, 15.0]);
+    shot(&mut rt, "menus-start");
+
+    // In the arrow tool, a click on a drawing selects it instead of drawing a new one…
+    rt.update(|g, _| {
+        g.select(None);
+        g.tool = Tool::Arrow(LineKind::Dashed);
+    });
+    click_at(&mut rt, mid);
+    assert_eq!(rt.state.selected.as_deref(), Some(arrow.as_str()));
+    assert_eq!(rt.state.doc.annotations.len(), 2, "nothing new drawn");
+    // …and its points drag without leaving the tool.
+    let a = rt.state.doc.annotation(&arrow).unwrap().clone();
+    let (_, end) = crate::edit::handles(&a, &rt.state.doc).into_iter().last().unwrap();
+    drag(&mut rt, end, [end[0] + 30.0, end[1] + 10.0]);
+    settle(&mut rt);
+    assert_eq!(rt.state.doc.annotations.len(), 2, "moved, not drawn");
+    assert_ne!(rt.state.doc.annotation(&arrow).unwrap().shape, a.shape, "the end moved");
+    assert!(matches!(rt.state.tool, Tool::Arrow(_)), "still the arrow tool");
+    // A drag from empty grass still draws.
+    let (g0, g1) = ([300.0, 420.0], [420.0, 470.0]);
+    drag(&mut rt, g0, g1);
+    settle(&mut rt);
+    assert_eq!(rt.state.doc.annotations.len(), 3, "{:?}", rt.state.error);
+    rt.update(|g, _| g.exec_quiet("undo", json!(null)));
+    settle(&mut rt);
+
+    // Right-click the arrow: duplicate, layer, delete.
+    let mid = pitch_px(&rt, [-14.0, 15.0]);
+    let mid = {
+        let a = rt.state.doc.annotation(&arrow).unwrap();
+        let (_, s) = crate::edit::handles(a, &rt.state.doc)[0];
+        [(s[0] * 3.0 + mid[0]) / 4.0, (s[1] * 3.0 + mid[1]) / 4.0]
+    };
+    menu_pick(&mut rt, mid, "duplicate");
+    assert_eq!(rt.state.doc.annotations.len(), 3, "{:?}", rt.state.error);
+    let copy = rt.state.doc.annotations[2].id.clone();
+    assert_eq!(rt.state.selected.as_deref(), Some(copy.as_str()), "the copy is selected");
+    rt.update(|g, _| g.select(None));
+    menu_pick(&mut rt, mid, "layer-top");
+    assert_eq!(rt.state.doc.annotation(&arrow).unwrap().layer, Layer::Top);
+    menu_pick(&mut rt, mid, "delete");
+    assert!(rt.state.doc.annotation(&arrow).is_none(), "deleted");
+    assert_eq!(rt.state.doc.annotations.len(), 2);
+
+    // Right-click the label: edit its text.
+    let b = rt.state.groups.iter().find(|x| x.id == label).and_then(football_notes_render::hit::bounds).expect("label drawn");
+    let on_label = [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0];
+    menu_pick(&mut rt, on_label, "rename");
+    assert_eq!(rt.state.name_dialog.as_ref().and_then(|d| d.edit.clone()).as_deref(), Some(label.as_str()));
+    assert_eq!(rt.state.name_dialog.as_ref().unwrap().text.text, "Nine");
+    shot(&mut rt, "rename-label");
+    rt.update(|g, _| g.name_dialog.as_mut().unwrap().text = rune::TextEdit::new("(9) A. Mitrović"));
+    rt.click("name-place");
+    settle(&mut rt);
+    assert!(matches!(&rt.state.doc.annotation(&label).unwrap().shape, Shape::Label(l) if l.text == "(9) A. Mitrović"));
+    assert_eq!(rt.state.doc.annotations.len(), 2, "renamed, not added");
+    // Double-click it with the select tool: the same dialog.
+    rt.update(|g, _| g.tool = Tool::Select);
+    let a = at(&rt, on_label);
+    rt.pointer_down(a.0, a.1);
+    rt.pointer_up(a.0, a.1);
+    rt.pointer_down(a.0, a.1);
+    rt.pointer_up(a.0, a.1);
+    settle(&mut rt);
+    assert!(rt.state.name_dialog.as_ref().is_some_and(|d| d.edit.as_deref() == Some(label.as_str())), "double-click edits the text");
+    key(&mut rt, Key::Escape, false);
+
+    // Right-click a player: team and name.
+    let d = rt.state.doc.detection("p1").unwrap().clone();
+    let body = [(d.bbox[0] + d.bbox[2]) / 2.0, d.bbox[1] + (d.bbox[3] - d.bbox[1]) * 0.4];
+    menu_pick(&mut rt, body, "role:referee");
+    assert_eq!(rt.state.doc.detection("p1").unwrap().role, Role::Referee, "{:?}", rt.state.error);
+    assert_eq!(rt.state.selected_player.as_deref(), Some("p1"));
+    menu_pick(&mut rt, body, "name");
+    assert_eq!(rt.state.name_dialog.as_ref().and_then(|d| d.player.clone()).as_deref(), Some("p1"));
+    key(&mut rt, Key::Escape, false);
+
+    // Empty space: the view.
+    menu_pick(&mut rt, [8.0, 8.0], "lock");
+    assert!(rt.state.view_locked);
+    assert!(rt.duplicate_keys().is_empty(), "{:?}", rt.duplicate_keys());
+}
 #[test]
 fn zooming_panning_and_locking_the_view() {
     let dir = tmp("view");
@@ -380,34 +495,68 @@ fn fixing_the_camera_by_hand() {
     assert!(cal.rms_error < 1.0, "{}", cal.rms_error);
     assert!(rt.find(&format!("fix-point-{id}")).is_some(), "listed as a hand fix");
 
-    // Grab the front of the penalty box between the points and drop it 8 px to the left: a pin,
-    // and the line moves towards it.
+    // Drag the front of the penalty box (between its handles) 8 px to the left: it moves
+    // sideways, held by two pins, and goes through both.
+    let near = pitch::marking_polylines()[1].clone();
+    let dist_to = |cal: &football_notes_core::document::Calibration, p: [f64; 2]| football_notes_vision::calibrate::marking_distance(&cal.camera, &near, nalgebra::Point2::new(p[0], p[1])).unwrap().abs();
     let on_line = cal.camera.project(&Point3::new(-36.0, 3.5, 0.0)).unwrap();
     assert!(on_line.y < 530.0 && on_line.x > 0.0 && on_line.x < 950.0, "the box is in view: {on_line}");
-    let near = &pitch::marking_polylines()[1];
-    let target = [on_line.x - 8.0, on_line.y];
-    drag(&mut rt, [on_line.x, on_line.y], target);
+    drag(&mut rt, [on_line.x, on_line.y], [on_line.x - 8.0, on_line.y]);
     let cal = rt.state.doc.calibration.clone().unwrap();
-    assert_eq!(cal.pins.len(), 1, "{:?}", rt.state.error);
-    assert_eq!(pitch::MARKING_NAMES[cal.pins[0].marking], "Left penalty box, front");
-    let d = football_notes_vision::calibrate::marking_distance(&cal.camera, near, nalgebra::Point2::new(target[0], target[1])).unwrap().abs();
-    assert!(d < 7.0, "the line came towards the pin: {d} px left");
+    assert_eq!(cal.pins.len(), 2, "two pins hold it: {:?}", rt.state.error);
+    assert!(cal.pins.iter().all(|p| pitch::MARKING_NAMES[p.marking] == "Left penalty box, front"));
+    for p in &cal.pins {
+        assert!(dist_to(&cal, p.image) < 3.0, "the line goes through its pin: {}", dist_to(&cal, p.image));
+    }
+
+    // Turn it: drag one handle 10 px across; the other stays, the line follows both.
+    let (h0, h1) = (cal.pins[0].image, cal.pins[1].image);
+    let dir = [h1[0] - h0[0], h1[1] - h0[1]];
+    let n = (dir[0] * dir[0] + dir[1] * dir[1]).sqrt();
+    let turned = [h0[0] - dir[1] / n * 10.0, h0[1] + dir[0] / n * 10.0];
+    drag(&mut rt, h0, turned);
+    let cal = rt.state.doc.calibration.clone().unwrap();
+    assert_eq!(cal.pins.len(), 2, "{:?}", rt.state.error);
+    assert!((cal.pins[0].image[0] - turned[0]).abs() < 1.0 && cal.pins[1].image == h1, "{:?}", cal.pins);
+    // The other points of the frame hold the camera too, so the line goes most of the way.
+    assert!(dist_to(&cal, turned) < 7.5 && dist_to(&cal, h1) < 3.0, "turned: {} {}", dist_to(&cal, turned), dist_to(&cal, h1));
+    assert!(rt.find("fix-marking-1").is_some() && rt.find("fix-pin-0").is_some() && rt.find("fix-pin-1").is_some(), "listed");
     shot(&mut rt, "camera-fix");
 
-    // Remove the pin, then undo that; then everything back to the automatic fit.
-    rt.click("fix-pin-0-undo");
-    settle(&mut rt);
-    assert!(rt.state.doc.calibration.as_ref().unwrap().pins.is_empty());
+    // A click picks a hand-placed point; Delete removes it, Undo brings it back.
+    click_at(&mut rt, turned);
+    assert_eq!(rt.state.camera_selected, Some(crate::camera_view::Grab::Pin(0)));
+    shot(&mut rt, "camera-selected");
+    key(&mut rt, Key::Delete, false);
+    assert_eq!(rt.state.doc.calibration.as_ref().unwrap().pins.len(), 1, "{:?}", rt.state.error);
     key(&mut rt, Key::Command('z'), true);
-    assert_eq!(rt.state.doc.calibration.as_ref().unwrap().pins.len(), 1, "undo brings the pin back");
+    assert_eq!(rt.state.doc.calibration.as_ref().unwrap().pins.len(), 2, "undo brings it back");
+    // Right-click it: Delete in the menu does the same.
+    menu_pick(&mut rt, turned, "cam-delete");
+    assert_eq!(rt.state.doc.calibration.as_ref().unwrap().pins.len(), 1, "{:?}", rt.state.error);
+    key(&mut rt, Key::Command('z'), true);
+    assert_eq!(rt.state.doc.calibration.as_ref().unwrap().pins.len(), 2);
+    // From the panel: pick one, delete it; the moved keypoint goes back with Delete too.
+    rt.click("fix-pin-1-select");
+    settle(&mut rt);
+    assert_eq!(rt.state.camera_selected, Some(crate::camera_view::Grab::Pin(1)));
+    rt.click("fix-pin-1-undo");
+    settle(&mut rt);
+    assert_eq!(rt.state.doc.calibration.as_ref().unwrap().pins.len(), 1);
+    click_at(&mut rt, [truth.x, truth.y]);
+    assert_eq!(rt.state.camera_selected, Some(crate::camera_view::Grab::Point(id)));
+    key(&mut rt, Key::Delete, false);
+    assert!(!rt.state.doc.calibration.as_ref().unwrap().points.iter().find(|x| x.id == id).unwrap().moved(), "put back");
+
+    // Everything back to the automatic fit; nothing thrown away.
+    let n_points = rt.state.doc.calibration.as_ref().unwrap().points.len();
     rt.click("cam-reset");
     settle(&mut rt);
     let cal = rt.state.doc.calibration.clone().unwrap();
     assert!(cal.pins.is_empty() && cal.points.iter().all(|x| !x.moved()), "{:?}", rt.state.error);
-    assert_eq!(cal.points.len(), rt.state.doc.calibration.as_ref().unwrap().points.len(), "no point thrown away");
+    assert_eq!(cal.points.len(), n_points, "no point thrown away");
     assert!(rt.duplicate_keys().is_empty(), "{:?}", rt.duplicate_keys());
 }
-
 /// The camera view on the Fulham v Brentford frame with the real pitch model (skipped without
 /// the models or the sample): `target/tmp/gui-camera-real.png`.
 #[test]
@@ -823,6 +972,28 @@ fn line_ups_and_naming_players() {
     assert_eq!(rt.state.doc.detection("p1").unwrap().roster_id.as_deref(), Some("home-raya"));
     let Shape::Label(l) = &rt.state.doc.annotations[2].shape else { panic!("a label") };
     assert_eq!(l.text, "Raya #1");
-    // A label's font is any family name.
-    assert!(rt.find("f-font-name").is_some() && rt.find("font-picks").is_some());
+    // A label's font: picked from one list, or any family name typed in.
+    assert!(rt.find("f-font-pick").is_some() && rt.find("f-font-name").is_none());
+    rt.click("f-font-pick");
+    settle(&mut rt);
+    assert!(rt.popup_menu().is_some(), "the font list opens");
+    rt.resolve_popup(Some("Oswald")).unwrap();
+    settle(&mut rt);
+    let Shape::Label(_) = &rt.state.doc.annotations[2].shape else { panic!() };
+    assert_eq!(rt.state.doc.annotations[2].style.font.family, "Oswald");
+    rt.click("f-font-pick");
+    settle(&mut rt);
+    rt.resolve_popup(Some("__google")).unwrap();
+    settle(&mut rt);
+    assert!(rt.find("f-font-name").is_some(), "a field for a Google Fonts name");
+    assert_eq!(rt.state.font_custom, Some(crate::state::CustomFont::Google));
+    // A name Google Fonts doesn't have: the error says so and the field stays (no network
+    // needed: the lookup fails either way).
+    rt.update(|g, _| g.font_family = rune::TextEdit::new("No Such Family Zz"));
+    rt.update(|g, _| crate::panels::submit_font_for_test(g));
+    settle(&mut rt);
+    assert!(rt.state.error.as_deref().is_some_and(|e| e.contains("install font")), "{:?}", rt.state.error);
+    assert_eq!(rt.state.doc.annotations[2].style.font.family, "Oswald", "unchanged");
+    assert!(rt.find("f-font-name").is_some(), "still open to fix the name");
+    shot(&mut rt, "font-list");
 }

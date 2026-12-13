@@ -192,10 +192,21 @@ pub struct PasteDialog {
 }
 
 /// The name dialog the label tool opens on a player.
+/// Where a font typed into the label inspector comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CustomFont {
+    /// Downloaded from Google Fonts on Enter.
+    Google,
+    /// Already on this computer.
+    Installed,
+}
+
 pub struct NameDialog {
     pub target: Px,
     pub player: Option<String>,
     pub text: TextEdit,
+    /// Editing this label's text instead of placing a new one.
+    pub edit: Option<String>,
 }
 
 pub struct Video {
@@ -279,6 +290,8 @@ pub struct Gui {
     pub pan: [f32; 2],
     /// The view stays put: no panning by dragging and no wheel zoom (the zoom buttons still work).
     pub view_locked: bool,
+    /// Camera tool: the hand fix picked by a click (Delete removes it).
+    pub camera_selected: Option<crate::camera_view::Grab>,
     pub viewport: [f32; 2],
     pub busy: Vec<String>,
     pub status: String,
@@ -298,6 +311,8 @@ pub struct Gui {
     pub template: TextEdit,
     template_seen: String,
     pub font_family: TextEdit,
+    /// The label inspector shows a field for a font name typed in.
+    pub font_custom: Option<CustomFont>,
 }
 
 impl Gui {
@@ -325,6 +340,7 @@ impl Gui {
             zoom: 1.0,
             pan: [0.0, 0.0],
             view_locked: false,
+            camera_selected: None,
             viewport: [960.0, 540.0],
             busy: Vec::new(),
             status: String::new(),
@@ -343,6 +359,7 @@ impl Gui {
             template: TextEdit::new(""),
             template_seen: String::new(),
             font_family: TextEdit::new(""),
+            font_custom: None,
         };
         g.worker.submit(Job::Refresh);
         g.drain();

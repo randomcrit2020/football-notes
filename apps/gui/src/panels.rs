@@ -3,7 +3,8 @@
 use football_notes_core::annotation::{Annotation, Layer, LabelFrame, LineKind, Shape, Space};
 use football_notes_core::players::{Class, Role};
 use rune::{Color, El, ScrollSpec, Tx, col, el, row, text};
-use rune_kit::{Button, Checkbox, Kit, SegmentedControl, Slider, TextInput};
+use rune::{PopupItem, PopupMenu};
+use rune_kit::{Button, Checkbox, IconButton, Kit, SegmentedControl, Slider, TextInput};
 use serde_json::{Value, json};
 
 use crate::edit::Tool;
@@ -11,6 +12,19 @@ use crate::files;
 use crate::state::{Gui, Mode};
 use crate::theme::*;
 
+/// Undo: an arrow curling back to the left.
+static UNDO: rune::Icon = rune::Icon {
+    name: "fnotes-undo",
+    view: 24.0,
+    body: r#"<path d="M9 14 4 9l5-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+/// Redo: the same arrow, curling to the right.
+static REDO: rune::Icon = rune::Icon {
+    name: "fnotes-redo",
+    view: 24.0,
+    body: r#"<path d="m15 14 5-5-5-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
 pub fn top_bar(g: &Gui, k: &Kit) -> El {
     let title = match (&g.gallery, g.info.get("project").and_then(Value::as_str)) {
         (Some(gal), _) => gal["title"].as_str().unwrap_or("Gallery").to_string(),
@@ -31,8 +45,8 @@ pub fn top_bar(g: &Gui, k: &Kit) -> El {
         .child(Button::new("New gallery…").on_press(|_: &mut Gui, tx: &mut Tx| files::new_gallery_dialog(tx)).build(k).key("new-gallery"))
         .child(Button::new("Save").disabled(!g.unsaved()).on_press(|g: &mut Gui| files::save(g)).help("Ctrl+S").build(k).key("save"))
         .child(el().w(8.0))
-        .child(Button::new("Undo").disabled(!can_undo).on_press(|g: &mut Gui| g.exec_quiet("undo", Value::Null)).help("Ctrl+Z").build(k).key("undo"))
-        .child(Button::new("Redo").disabled(!can_redo).on_press(|g: &mut Gui| g.exec_quiet("redo", Value::Null)).help("Ctrl+Y").build(k).key("redo"))
+        .child(IconButton::new(&UNDO).label("Undo").side(28.0).disabled(!can_undo).on_press(|g: &mut Gui| g.exec_quiet("undo", Value::Null)).help("Undo (Ctrl+Z)").build(k).key("undo"))
+        .child(IconButton::new(&REDO).label("Redo").side(28.0).disabled(!can_redo).on_press(|g: &mut Gui| g.exec_quiet("redo", Value::Null)).help("Redo (Ctrl+Y)").build(k).key("redo"))
         .child(el().w(8.0));
     if g.gallery.is_some() {
         let i = if g.mode == Mode::Editor { 0 } else { 1 };
@@ -450,27 +464,36 @@ fn drawing_inspector(g: &Gui, a: &Annotation, k: &Kit) -> Vec<El> {
                     .on_change(|g: &mut Gui, v: f32, done: bool| g.patch_selected(json!({"style": {"font": {"size": v.round() as f64}}}), done))
                     .build(k),
             ));
+            // One dropdown: the fonts in use and a few suggestions, or any other name typed in.
+            let family = a.style.font.family.clone();
+            let fonts = font_choices(g, &family);
             shape.push(field(
                 "f-font",
                 "Font",
-                TextInput::new(&g.font_family)
-                    .placeholder("Font name")
-                    .on_edit(|g: &mut Gui| &mut g.font_family)
-                    .on_submit(|g: &mut Gui, _: &mut Tx| {
-                        let f = g.font_family.text.trim().to_string();
-                        if !f.is_empty() {
-                            g.patch_selected(json!({"style": {"font": {"family": f}}}), true);
-                        }
+                Button::new(format!("{family}  ▾"))
+                    .on_press(move |_: &mut Gui, tx: &mut Tx| {
+                        let menu = PopupMenu::picker(fonts.iter().map(|f| (f.clone(), f.clone())), &family)
+                            .separator()
+                            .item(PopupItem::new(GOOGLE_FONT, "Google Font…"))
+                            .item(PopupItem::new(OTHER_FONT, "Font on this computer…"));
+                        tx.popup_menu(menu, "f-font-pick", |g: &mut Gui, picked, _| pick_font(g, picked));
                     })
+                    .help("Any installed font or Google Fonts name; Google Fonts download once, on first use")
                     .build(k)
-                    .key("f-font-name"),
+                    .key("f-font-pick"),
             ));
-            let mut picks = row().key("font-picks").gap(5.0).flex_wrap();
-            for f in ["Barlow Condensed", "Oswald", "Roboto Condensed", "Bebas Neue", "Times New Roman"] {
-                picks = picks.child(Button::new(f).pressed(a.style.font.family == f).on_press(move |g: &mut Gui| g.patch_selected(json!({"style": {"font": {"family": f}}}), true)).build(k).key(format!("font-{}", f.replace(' ', "-").to_lowercase())));
+            if let Some(source) = g.font_custom {
+                let google = source == crate::state::CustomFont::Google;
+                shape.push(small(if google { "A family name from fonts.google.com, as \"Barlow Condensed\". Enter downloads it once." } else { "The name of a font installed on this computer. Enter applies it." }).wrap());
+                shape.push(
+                    TextInput::new(&g.font_family)
+                        .placeholder(if google { "Google Fonts family" } else { "Font name" })
+                        .on_edit(|g: &mut Gui| &mut g.font_family)
+                        .on_submit(|g: &mut Gui, _: &mut Tx| submit_font(g))
+                        .build(k)
+                        .key("f-font-name"),
+                );
             }
-            shape.push(picks);
-            shape.push(small("Any installed font or Google Fonts name; Google Fonts download once, on first use.").wrap());
             shape.push(field("f-text-color", "Text", swatches(a.style.text_color, "text-color", |h| json!({"style": {"text_color": h}}))));
         }
         _ => {}
@@ -531,7 +554,70 @@ fn drawing_inspector(g: &Gui, a: &Annotation, k: &Kit) -> Vec<El> {
     out
 }
 
-fn reorder(g: &mut Gui, step: i64) {
+const OTHER_FONT: &str = "__other";
+const GOOGLE_FONT: &str = "__google";
+
+/// Enter in the font name field: a Google Font downloads first (an unknown name says so and
+/// keeps the field open), then the label uses it.
+#[cfg(test)]
+pub fn submit_font_for_test(g: &mut Gui) {
+    submit_font(g)
+}
+
+fn submit_font(g: &mut Gui) {
+    let f = g.font_family.text.trim().to_string();
+    if f.is_empty() {
+        return;
+    }
+    match g.font_custom {
+        Some(crate::state::CustomFont::Google) => g.exec(
+            "install_font",
+            json!({"family": f}),
+            Some(Box::new(|g: &mut Gui, v: &Value| {
+                let family = v["family"].as_str().unwrap_or_default().to_string();
+                g.font_custom = None;
+                g.patch_selected(json!({"style": {"font": {"family": family}}}), true);
+            })),
+        ),
+        _ => {
+            g.font_custom = None;
+            g.patch_selected(json!({"style": {"font": {"family": f}}}), true);
+        }
+    }
+}
+
+/// Suggested label fonts.
+const FONTS: [&str; 6] = ["Barlow Condensed", "Oswald", "Roboto Condensed", "Bebas Neue", "Segoe UI", "Times New Roman"];
+
+/// The font list: `current`, the families other drawings use, then the suggestions.
+pub fn font_choices(g: &Gui, current: &str) -> Vec<String> {
+    let mut out = vec![current.to_string()];
+    for a in &g.doc.annotations {
+        out.push(a.style.font.family.clone());
+    }
+    out.extend(FONTS.iter().map(|f| f.to_string()));
+    out.extend(football_notes_api::fonts::downloaded());
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|f| !f.is_empty() && seen.insert(f.clone()));
+    out
+}
+
+pub fn pick_font(g: &mut Gui, picked: Option<&str>) {
+    match picked {
+        Some(OTHER_FONT) => g.font_custom = Some(crate::state::CustomFont::Installed),
+        Some(GOOGLE_FONT) => {
+            g.font_custom = Some(crate::state::CustomFont::Google);
+            g.font_family = rune::TextEdit::new("");
+        }
+        Some(f) => {
+            g.font_custom = None;
+            g.patch_selected(json!({"style": {"font": {"family": f}}}), true);
+        }
+        None => {}
+    }
+}
+
+pub fn reorder(g: &mut Gui, step: i64) {
     let Some(id) = g.selected.clone() else { return };
     let Some(i) = g.doc.annotations.iter().position(|a| a.id == id) else { return };
     let to = (i as i64 + step).clamp(0, g.doc.annotations.len() as i64 - 1) as usize;
@@ -541,6 +627,10 @@ fn reorder(g: &mut Gui, step: i64) {
 }
 
 pub fn delete_selected(g: &mut Gui) {
+    if g.tool == Tool::Camera {
+        crate::camera_view::delete_selected(g);
+        return;
+    }
     if let Some(id) = g.selected.take() {
         g.exec_quiet("delete_annotation", json!({"id": id}));
     }
@@ -603,7 +693,7 @@ fn player_inspector(g: &Gui, d: &football_notes_core::players::Detection, k: &Ki
                     g.exec("label_player", json!({"id": id}), Some(Box::new(crate::state::select_new)));
                     return;
                 }
-                g.name_dialog = Some(crate::state::NameDialog { target: d.foot, player: Some(d.id.clone()), text: rune::TextEdit::new("") });
+                g.name_dialog = Some(crate::state::NameDialog { target: d.foot, player: Some(d.id.clone()), text: rune::TextEdit::new(""), edit: None });
             })
             .build(k)
             .key("quick-name"),
@@ -720,9 +810,10 @@ pub fn name_dialog(g: &Gui, k: &Kit) -> Option<El> {
                 .key(key),
         );
     }
-    let title = match &d.player {
-        Some(p) => format!("Name player {p}"),
-        None => "Label text".into(),
+    let title = match (&d.edit, &d.player) {
+        (Some(_), _) => "Edit the label's text".into(),
+        (None, Some(p)) => format!("Name player {p}"),
+        (None, None) => "Label text".into(),
     };
     let card = col()
         .key("name-card")
@@ -735,7 +826,7 @@ pub fn name_dialog(g: &Gui, k: &Kit) -> Option<El> {
         .child(label(title))
         .children((!choices.is_empty()).then(|| small("From the line-up:")))
         .children((!choices.is_empty()).then_some(lineup))
-        .child(small(if choices.is_empty() { "For example (10) K. Mbappé. Enter places it." } else { "Or type the text. Enter places it." }))
+        .child(small(if d.edit.is_some() { "Enter saves it." } else if choices.is_empty() { "For example (10) K. Mbappé. Enter places it." } else { "Or type the text. Enter places it." }))
         .child(
             TextInput::new(&d.text)
                 .placeholder("(10) K. Mbappé")
@@ -747,7 +838,7 @@ pub fn name_dialog(g: &Gui, k: &Kit) -> Option<El> {
                 .build(k)
                 .key("name-input"),
         )
-        .children((!used.is_empty()).then_some(suggestions))
+        .children((!used.is_empty() && d.edit.is_none()).then_some(suggestions))
         .child(
             row()
                 .key("name-actions")
@@ -755,7 +846,7 @@ pub fn name_dialog(g: &Gui, k: &Kit) -> Option<El> {
                 .justify_end()
                 .child(Button::new("Cancel").on_press(|g: &mut Gui| g.name_dialog = None).build(k).key("name-cancel"))
                 .child(
-                    Button::new("Place")
+                    Button::new(if d.edit.is_some() { "Save" } else { "Place" })
                         .on_press(|g: &mut Gui| {
                             let t = g.name_dialog.as_ref().map(|d| d.text.text.clone()).unwrap_or_default();
                             crate::viewport::place_label(g, t);

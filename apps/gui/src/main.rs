@@ -7,6 +7,7 @@
 //! agent can work in the open window while you watch.
 
 mod camera_view;
+mod context_menu;
 mod edit;
 mod files;
 mod gallery_view;
@@ -125,6 +126,7 @@ fn on_key(g: &mut Gui, ev: &KeyEvent, tx: &mut Tx) -> bool {
             } else {
                 g.select(None);
                 g.selected_player = None;
+                g.camera_selected = None;
             }
         }
         Key::Enter => g.finish_points(),

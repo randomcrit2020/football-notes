@@ -88,6 +88,19 @@ pub fn ensure(fonts: &mut football_notes_render::Fonts, families: &BTreeSet<Stri
 }
 
 /// The repository's folder name for a family: "Barlow Condensed" → "barlowcondensed".
+/// The Google Fonts families in the cache, sorted.
+pub fn downloaded() -> Vec<String> {
+    let mut out: Vec<String> = std::fs::read_dir(cache_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| std::fs::read_to_string(e.path().join("METADATA.pb")).ok())
+        .filter_map(|t| parse_metadata(&t).0)
+        .collect();
+    out.sort();
+    out
+}
+
 pub fn slug(family: &str) -> String {
     family.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_lowercase()
 }

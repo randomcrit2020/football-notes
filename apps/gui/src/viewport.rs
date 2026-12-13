@@ -27,6 +27,7 @@ pub fn viewport(g: &Gui) -> El {
         .on_drag(on_drag)
         .on_wheel(on_wheel)
         .on_magnify(on_magnify)
+        .on_secondary_press_local(crate::context_menu::open)
         .on_pointer_move_local(|g: &mut Gui, e: rune::PointerEvent, _: &mut Tx| {
             if g.tool == Tool::Camera && g.gesture.is_none() {
                 let m = ViewMap::new(g);
@@ -173,19 +174,18 @@ fn on_drag(g: &mut Gui, d: &mut Drag, _tx: &mut Tx) {
 
 fn down(g: &mut Gui, m: &ViewMap, p: edit::Px, view: [f32; 2], clicks: u32) {
     g.error = None;
-    match g.tool {
+    let tool = g.tool;
+    match tool {
         Tool::Select => {
             let grab = (GRAB / m.scale) as f64;
-            // A handle of the selected drawing?
-            if let Some(a) = g.selected_annotation().cloned() {
-                let near = edit::handles(&a, &g.doc).into_iter().find(|(_, h)| ((h[0] - p[0]).powi(2) + (h[1] - p[1]).powi(2)).sqrt() <= grab);
-                if let Some((handle, _)) = near {
-                    g.gesture = Some(Gesture::Handle { current: a.clone(), original: a, handle });
-                    return;
-                }
+            if grab_handle(g, m, p) {
+                return;
             }
             let hit = hit::hit_test(g.groups.iter(), nalgebra::Point2::new(p[0], p[1]), grab).map(str::to_string);
             match hit.and_then(|id| g.doc.annotation(&id).cloned()) {
+                Some(a) if clicks >= 2 && matches!(a.shape, football_notes_core::annotation::Shape::Label(_)) => {
+                    crate::context_menu::rename(g, &a.id);
+                }
                 Some(a) => {
                     g.select(Some(a.id.clone()));
                     g.selected_player = None;
@@ -202,6 +202,8 @@ fn down(g: &mut Gui, m: &ViewMap, p: edit::Px, view: [f32; 2], clicks: u32) {
             }
         }
         Tool::Camera => crate::camera_view::down(g, m, p, view),
+        // In every drawing tool the selected drawing's points can be dragged, between drawings.
+        _ if !matches!(g.gesture, Some(Gesture::Draw { .. })) && grab_handle(g, m, p) => {}
         tool if tool.is_multi_click() => {
             match &mut g.gesture {
                 Some(Gesture::Draw { points, .. }) if clicks >= 2 => {
@@ -216,6 +218,38 @@ fn down(g: &mut Gui, m: &ViewMap, p: edit::Px, view: [f32; 2], clicks: u32) {
             g.gesture = Some(Gesture::Draw { tool, points: vec![p, p] });
             refresh_draft(g, tool, &[p, p]);
         }
+    }
+}
+
+/// Starts dragging a handle of the selected drawing if one is under `p`.
+fn grab_handle(g: &mut Gui, m: &ViewMap, p: edit::Px) -> bool {
+    let grab = (GRAB / m.scale) as f64;
+    let Some(a) = g.selected_annotation().cloned() else { return false };
+    let near = edit::handles(&a, &g.doc).into_iter().find(|(_, h)| ((h[0] - p[0]).powi(2) + (h[1] - p[1]).powi(2)).sqrt() <= grab);
+    match near {
+        Some((handle, _)) => {
+            g.gesture = Some(Gesture::Handle { current: a.clone(), original: a, handle });
+            true
+        }
+        None => false,
+    }
+}
+
+/// A click (no drag) in a drawing tool on a drawing selects it instead of drawing.
+fn click_selects(g: &mut Gui, points: &[edit::Px], p: edit::Px) -> bool {
+    let m = ViewMap::new(g);
+    let still = points.iter().all(|q| ((q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2)).sqrt() * (m.scale as f64) < 4.0);
+    if !still {
+        return false;
+    }
+    match crate::context_menu::drawing_at(g, p, m.scale) {
+        Some(id) => {
+            g.preview.clear();
+            g.select(Some(id));
+            g.selected_player = None;
+            true
+        }
+        None => false,
     }
 }
 
@@ -263,6 +297,7 @@ fn up(g: &mut Gui, p: edit::Px) {
         Gesture::Draw { tool, points } if tool.is_multi_click() => {
             g.gesture = Some(Gesture::Draw { tool, points });
         }
+        Gesture::Draw { points, .. } if click_selects(g, &points, p) => {}
         Gesture::Draw { tool: Tool::Label, .. } => {
             g.preview.clear();
             let hit = edit::Mapping::new(&g.doc).player_at(p).map(|d| (d.id.clone(), d.roster_id.is_some()));
@@ -271,7 +306,7 @@ fn up(g: &mut Gui, p: edit::Px) {
                 g.exec("label_player", json!({"id": id}), Some(Box::new(select_new)));
                 return;
             }
-            g.name_dialog = Some(NameDialog { target: p, player: hit.map(|h| h.0), text: rune::TextEdit::new("") });
+            g.name_dialog = Some(NameDialog { target: p, player: hit.map(|h| h.0), text: rune::TextEdit::new(""), edit: None });
         }
         Gesture::Draw { tool, points } => match edit::build(tool, &points, &g.doc) {
             Some(args) => g.exec("add_annotation", args, Some(Box::new(select_new))),
@@ -290,7 +325,7 @@ fn up(g: &mut Gui, p: edit::Px) {
             }
         }
         Gesture::Pan { .. } => {}
-        Gesture::Camera { grab, at, moved, .. } => crate::camera_view::release(g, grab, at, moved),
+        Gesture::Camera { grab, from, at, moved } => crate::camera_view::release(g, grab, from, at, moved),
     }
 }
 
@@ -298,6 +333,11 @@ fn up(g: &mut Gui, p: edit::Px) {
 pub fn place_label(g: &mut Gui, text: String) {
     let Some(d) = g.name_dialog.take() else { return };
     if text.trim().is_empty() {
+        return;
+    }
+    if let Some(id) = d.edit {
+        g.select(Some(id.clone()));
+        g.patch_selected(json!({"text": text.trim()}), true);
         return;
     }
     if let Some(mut args) = edit::build(Tool::Label, &[d.target], &g.doc) {
