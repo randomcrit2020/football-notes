@@ -29,7 +29,18 @@ pub fn viewport(g: &Gui) -> El {
         .on_wheel(on_wheel)
         .on_magnify(on_magnify)
         .on_secondary_press_local(crate::context_menu::open)
+        .on_hover_change(|g: &mut Gui, inside: bool, _: &mut Tx| {
+            if !inside && !g.hover_from_list {
+                g.hover_player = None;
+            }
+        })
         .on_pointer_move_local(|g: &mut Gui, e: rune::PointerEvent, _: &mut Tx| {
+            // The player under the pointer shows their box and tag.
+            if g.tool != Tool::Camera && g.gesture.is_none() {
+                let p = ViewMap::new(g).to_frame([e.x, e.y]);
+                g.hover_player = edit::Mapping::new(&g.doc).player_at(p).map(|d| d.id.clone());
+                g.hover_from_list = false;
+            }
             if g.tool == Tool::Camera && g.gesture.is_none() {
                 let m = ViewMap::new(g);
                 let p = m.to_frame([e.x, e.y]);
@@ -74,6 +85,7 @@ pub fn viewport(g: &Gui) -> El {
         .on_layout(|g: &mut Gui, r: [f32; 4]| g.viewport = [r[2].max(1.0), r[3].max(1.0)])
         .child(picture)
         .child(overlay)
+        .children(player_tag(g, &m))
         .child(view_bar(g))
         .child(crate::help::button(g))
         .children(crate::help::panel(g))
@@ -81,11 +93,20 @@ pub fn viewport(g: &Gui) -> El {
 
 fn overlay(g: &Gui, m: &ViewMap) -> Shape {
     let mut s = Shape::new();
-    // The selected player's box.
-    if let Some(d) = g.selected_player.as_ref().and_then(|id| g.doc.detection(id)) {
-        let a = m.to_view([d.bbox[0], d.bbox[1]]);
-        let b = m.to_view([d.bbox[2], d.bbox[3]]);
-        s = s.stroke(vec![a, [b[0], a[1]], b, [a[0], b[1]], a], 1.5, Color { a: 0.9, ..accent() });
+    // The selected player's box, and the one under the pointer (in the picture or the list).
+    let player_box = |s: Shape, id: &str, width: f32, alpha: f32| match g.doc.detection(id) {
+        Some(d) => {
+            let a = m.to_view([d.bbox[0], d.bbox[1]]);
+            let b = m.to_view([d.bbox[2], d.bbox[3]]);
+            s.stroke(vec![a, [b[0], a[1]], b, [a[0], b[1]], a], width + 2.0, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.45 * alpha }).stroke(vec![a, [b[0], a[1]], b, [a[0], b[1]], a], width, Color { a: alpha, ..accent() })
+        }
+        None => s,
+    };
+    if let Some(id) = &g.selected_player {
+        s = player_box(s, id, 1.5, 0.9);
+    }
+    if let Some(id) = g.hover_player.as_ref().filter(|h| g.selected_player.as_ref() != Some(*h)) {
+        s = player_box(s, id, 1.5, 0.6);
     }
     if g.tool == Tool::Camera {
         return crate::camera_view::overlay(g, m, s);
@@ -116,6 +137,31 @@ fn overlay(g: &Gui, m: &ViewMap) -> Shape {
         }
     }
     s
+}
+
+/// A small tag over the hovered (or else the selected) player: their id, and who they are when
+/// matched to the line-up.
+fn player_tag(g: &Gui, m: &ViewMap) -> Option<El> {
+    let id = g.hover_player.as_ref().or(g.selected_player.as_ref())?;
+    let d = g.doc.detection(id)?;
+    let text = match crate::match_view::player_name(g, d) {
+        Some(n) => format!("{} · {n}", d.id),
+        None => d.id.clone(),
+    };
+    let at = m.to_view([d.bbox[0], d.bbox[1]]);
+    Some(
+        row()
+            .key("player-tag")
+            .inert()
+            .absolute(at[0].max(0.0), (at[1] - 20.0).max(0.0))
+            .h(18.0)
+            .px(5.0)
+            .radius(4.0)
+            .center_y()
+            .fill(Color { a: 0.85, ..panel() })
+            .border(1.0, Color { a: 0.8, ..accent() })
+            .child(rune::text(text).font(rune::TextStyle::new(11.0, 600.0)).color(crate::theme::text_color())),
+    )
 }
 
 /// Flattened primitives as canvas shapes, in viewport points.

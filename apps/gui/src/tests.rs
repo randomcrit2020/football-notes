@@ -1074,6 +1074,28 @@ fn line_ups_and_naming_players() {
     // Named: the list folds away and the status line says who they are.
     assert!(rt.find("roster-home-raya").is_none() && rt.find("change-player").is_some(), "the list folded");
     assert_eq!(rt.state.status, "p1 is now (7) Saka");
+    // The players list says who p1 is; hovering a row shows their box and tag in the picture.
+    rt.update(|g, _| g.selected_player = None);
+    settle(&mut rt);
+    assert!(rt.find("person-p1").is_some());
+    let (rx, ry) = rt.find("person-p1").unwrap();
+    rt.pointer_move(rx, ry);
+    settle(&mut rt);
+    assert_eq!(rt.state.hover_player.as_deref(), Some("p1"), "hovering the row");
+    assert!(rt.find("player-tag").is_some(), "a tag over the player");
+    assert_eq!(crate::match_view::player_name(&rt.state, rt.state.doc.detection("p1").unwrap()).as_deref(), Some("(7) Saka"));
+    shot(&mut rt, "player-hover");
+    // Hovering the player in the picture does the same; off them, it goes.
+    let fa = at(&rt, [feet[0], feet[1] - 20.0]);
+    rt.pointer_move(fa.0, fa.1);
+    settle(&mut rt);
+    assert_eq!(rt.state.hover_player.as_deref(), Some("p1"));
+    let off = at(&rt, [feet[0] + 200.0, feet[1] - 150.0]);
+    rt.pointer_move(off.0, off.1);
+    settle(&mut rt);
+    assert!(rt.state.hover_player.is_none() && rt.find("player-tag").is_none());
+    rt.update(|g, _| g.selected_player = Some("p1".into()));
+    settle(&mut rt);
     shot(&mut rt, "who-is-this");
     rt.click("label-player");
     settle(&mut rt);

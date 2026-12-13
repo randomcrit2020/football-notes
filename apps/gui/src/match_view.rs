@@ -21,6 +21,13 @@ fn house_template(g: &Gui) -> Option<String> {
 }
 
 /// The label template in force: the frame's, else the gallery's, else the default.
+/// Who detection `d` is, as labels say it ("(17) E. Fernández"), when they are matched to the
+/// line-up.
+pub fn player_name(g: &Gui, d: &Detection) -> Option<String> {
+    let (t, p) = g.doc.fixture.as_ref()?.player(d.roster_id.as_deref()?)?;
+    Some(fixture::label_text(&template_in_force(g), t, p))
+}
+
 pub fn template_in_force(g: &Gui) -> String {
     g.doc.label_template.clone().or_else(|| house_template(g)).unwrap_or_else(|| fixture::DEFAULT_LABEL_TEMPLATE.to_string())
 }

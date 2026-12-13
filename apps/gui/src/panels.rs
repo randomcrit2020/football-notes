@@ -759,28 +759,43 @@ fn players_list(g: &Gui) -> Vec<El> {
             _ => "",
         };
         let id = d.id.clone();
+        let hover = d.id.clone();
+        let name = crate::match_view::player_name(g, d);
+        let lit = g.hover_player.as_deref() == Some(d.id.as_str()) || g.selected_player.as_deref() == Some(d.id.as_str());
         list = list.child(
             row()
                 .key(format!("person-{}", d.id))
                 .role("button")
-                .label(d.id.clone())
+                .label(name.clone().unwrap_or_else(|| d.id.clone()))
                 .h(24.0)
                 .px(6.0)
                 .gap(8.0)
                 .radius(4.0)
                 .center_y()
+                .fill(if lit { card_hover() } else { Color::TRANSPARENT })
                 .hover_fill(card_hover())
+                .on_hover_change(move |g: &mut Gui, inside: bool, _: &mut Tx| {
+                    if inside {
+                        g.hover_player = Some(hover.clone());
+                        g.hover_from_list = true;
+                    } else if g.hover_from_list && g.hover_player.as_deref() == Some(hover.as_str()) {
+                        g.hover_player = None;
+                    }
+                })
                 .on_press(move |g: &mut Gui| {
                     g.select(None);
                     g.selected_player = Some(id.clone());
                 })
                 .child(dot(colour, 9.0))
-                .child(label(d.id.clone()).w(40.0))
-                .child(small(role).grow(1.0))
-                .child(small(if d.locked { "fixed" } else { "" })),
+                .child(small(d.id.clone()).w(30.0))
+                .child(match &name {
+                    Some(n) => label(n.clone()).grow(1.0).min_w(0.0).truncate(),
+                    None => small(role).grow(1.0),
+                })
+                .child(small(if name.is_some() && !role.is_empty() { role } else if d.locked { "fixed" } else { "" })),
         );
     }
-    rows.push(small("Click a player in the picture or the list to change their team.").wrap());
+    rows.push(small("Hover a row to see who it is in the picture; click to name them or change their team.").wrap());
     rows.push(list);
     rows
 }

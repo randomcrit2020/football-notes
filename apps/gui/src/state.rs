@@ -319,6 +319,10 @@ pub struct Gui {
     pub help_open: bool,
     /// The player whose line-up list is open again after they were named ("Change…").
     pub roster_open: Option<String>,
+    /// The player under the pointer, in the picture or the players list: their box and tag show.
+    pub hover_player: Option<String>,
+    /// `hover_player` came from the players list (leaving a row clears only its own hover).
+    pub hover_from_list: bool,
     /// The label inspector shows a field for a font name typed in.
     pub font_custom: Option<CustomFont>,
 }
@@ -372,6 +376,8 @@ impl Gui {
             clipboard: Vec::new(),
             help_open: false,
             roster_open: None,
+            hover_player: None,
+            hover_from_list: false,
         };
         g.worker.submit(Job::Refresh);
         g.drain();
