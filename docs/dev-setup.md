@@ -231,6 +231,9 @@ watch; its changes show up straight away. `--models` and `--device` work as in t
   its text. A label's font is one dropdown: fonts in use, suggestions and downloaded Google
   Fonts, plus "Google Font…" (type any fonts.google.com family; Enter downloads it once) and
   "Font on this computer…".
+- **Naming players:** click a player, pick their name from "Who is this": the list folds away
+  and the status line says who they are (a name label they had is rewritten). Change… reopens
+  the list, Done (or Esc, or empty grass) finishes, "Next unnamed player" goes on to the next.
 - **Rings and labels:** a click with the Ring tool on a player makes a ring sized to them
   (hovering shows it first); drag its dots to adjust. A label placed or dragged onto a ring, or
   onto a ringed player, points at the ring's centre and its line starts at the ring's edge;

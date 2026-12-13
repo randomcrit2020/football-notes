@@ -1071,11 +1071,36 @@ fn line_ups_and_naming_players() {
     rt.click("roster-home-saka");
     settle(&mut rt);
     assert_eq!(rt.state.doc.detection("p1").unwrap().roster_id.as_deref(), Some("home-saka"));
+    // Named: the list folds away and the status line says who they are.
+    assert!(rt.find("roster-home-raya").is_none() && rt.find("change-player").is_some(), "the list folded");
+    assert_eq!(rt.state.status, "p1 is now (7) Saka");
     shot(&mut rt, "who-is-this");
     rt.click("label-player");
     settle(&mut rt);
     let Shape::Label(l) = &rt.state.doc.annotations[0].shape else { panic!("a label") };
     assert_eq!(l.text, "(7) Saka");
+    // Change… opens the list again; another name rewrites the label, then Done finishes.
+    rt.update(|g, _| {
+        g.select(None);
+        g.selected_player = Some("p1".into());
+    });
+    settle(&mut rt);
+    rt.click("change-player");
+    settle(&mut rt);
+    assert!(rt.find("roster-home-raya").is_some());
+    rt.click("roster-home-odegaard");
+    settle(&mut rt);
+    let Shape::Label(l) = &rt.state.doc.annotations[0].shape else { panic!("a label") };
+    assert!(l.text.contains("degaard") && l.roster_id.as_deref() == Some("home-odegaard"), "{:?}", l.text);
+    assert_eq!(rt.find("label-player").map(|_| ()), Some(()), "Edit label… is offered");
+    rt.click("change-player");
+    settle(&mut rt);
+    rt.click("roster-home-saka");
+    settle(&mut rt);
+    rt.click("player-done");
+    settle(&mut rt);
+    assert!(rt.state.selected_player.is_none(), "Done leaves the player");
+    click_at(&mut rt, [feet[0], feet[1] - 20.0]);
     let r = rt.state.app.lock().unwrap().call("render", json!({"max_width": 0}), false).unwrap().value;
     assert!(r.get("skipped").is_none(), "the label draws: {r}");
     shot(&mut rt, "player-labelled");

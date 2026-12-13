@@ -317,6 +317,8 @@ pub struct Gui {
     pub clipboard: Vec<football_notes_core::annotation::Annotation>,
     /// The "?" panel of features and shortcuts is open.
     pub help_open: bool,
+    /// The player whose line-up list is open again after they were named ("Change…").
+    pub roster_open: Option<String>,
     /// The label inspector shows a field for a font name typed in.
     pub font_custom: Option<CustomFont>,
 }
@@ -369,6 +371,7 @@ impl Gui {
             ghost: false,
             clipboard: Vec::new(),
             help_open: false,
+            roster_open: None,
         };
         g.worker.submit(Job::Refresh);
         g.drain();

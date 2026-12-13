@@ -187,7 +187,7 @@ pub fn menu(g: &Gui, target: &Target) -> PopupMenu {
 }
 
 /// The label naming detection `d`, if any (by the line-up player it names).
-fn player_label<'a>(g: &'a Gui, d: &football_notes_core::players::Detection) -> Option<&'a football_notes_core::annotation::Annotation> {
+pub fn player_label<'a>(g: &'a Gui, d: &football_notes_core::players::Detection) -> Option<&'a football_notes_core::annotation::Annotation> {
     let rid = d.roster_id.as_ref()?;
     g.doc.annotations.iter().find(|a| matches!(&a.shape, Shape::Label(l) if l.roster_id.as_ref() == Some(rid)))
 }

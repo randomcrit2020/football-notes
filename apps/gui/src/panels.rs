@@ -644,7 +644,18 @@ fn player_inspector(g: &Gui, d: &football_notes_core::players::Detection, k: &Ki
         .center_y()
         .child(dot(team.and_then(|t| t.kit.first().copied()).map(rgba).unwrap_or(muted()), 12.0))
         .child(label(format!("Player {}", d.id)).grow(1.0))
-        .child(small(if d.locked { "fixed by hand" } else { "automatic" }))];
+        .child(small(if d.locked { "fixed by hand" } else { "automatic" }))
+        .child(
+            Button::new("Done")
+                .on_press(|g: &mut Gui| {
+                    g.selected_player = None;
+                    g.roster_open = None;
+                })
+                .help("Finish with this player (Esc, or click empty grass)")
+                .build(k)
+                .key("player-done"),
+        )];
+    info.push(small("Esc or a click on empty grass finishes; click another player to switch.").wrap());
     if let Some(p) = d.pitch {
         info.push(small(format!("On the pitch at {:.1}, {:.1} m", p[0], p[1])));
     }

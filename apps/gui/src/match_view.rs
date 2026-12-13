@@ -115,17 +115,35 @@ pub fn roster_section(g: &Gui, d: &Detection, k: &Kit) -> Option<El> {
     let m = g.doc.fixture.as_ref()?;
     let mut body = Vec::new();
     let template = template_in_force(g);
-    if let Some((t, p)) = d.roster_id.as_deref().and_then(|r| m.player(r)) {
+    let named = d.roster_id.as_deref().and_then(|r| m.player(r));
+    if let Some((t, p)) = named {
         body.push(row().key("who-now").gap(8.0).center_y().child(label(fixture::label_text(&template, t, p)).grow(1.0)).child(small(t.name.clone())));
         let pid = d.id.clone();
         let forget = d.id.clone();
+        let change = d.id.clone();
+        let label_btn = match crate::context_menu::player_label(g, d).map(|a| a.id.clone()) {
+            Some(lid) => Button::new("Edit label…").on_press(move |g: &mut Gui| crate::context_menu::rename(g, &lid)).build(k).key("label-player"),
+            None => Button::new("Add name label").on_press(move |g: &mut Gui| g.exec("label_player", json!({"id": pid}), Some(Box::new(crate::state::select_new)))).build(k).key("label-player"),
+        };
+        let open = g.roster_open.as_deref() == Some(d.id.as_str());
         body.push(
             row()
                 .key("who-actions")
                 .gap(6.0)
-                .child(Button::new("Add name label").on_press(move |g: &mut Gui| g.exec("label_player", json!({"id": pid}), Some(Box::new(crate::state::select_new)))).build(k).key("label-player"))
+                .flex_wrap()
+                .child(label_btn)
+                .child(
+                    Button::new(if open { "Close list" } else { "Change…" })
+                        .on_press(move |g: &mut Gui| g.roster_open = if g.roster_open.as_deref() == Some(change.as_str()) { None } else { Some(change.clone()) })
+                        .build(k)
+                        .key("change-player"),
+                )
                 .child(Button::new("Forget").on_press(move |g: &mut Gui| g.exec_quiet("assign_player", json!({"id": forget, "roster_id": ""}))).build(k).key("forget-player")),
         );
+        if !open {
+            body.push(next_player_button(g, d, k));
+            return Some(section("s-who", "Who is this", body));
+        }
     }
     body.push(
         TextInput::new(&g.roster_search)
@@ -157,6 +175,7 @@ pub fn roster_section(g: &Gui, d: &Detection, k: &Kit) -> Option<El> {
             };
             let elsewhere = taken.get(p.id.as_str()).filter(|x| **x != d.id).map(|x| format!("is {x}")).unwrap_or_default();
             let (pid, rid) = (d.id.clone(), p.id.clone());
+            let shown_as = fixture::label_text(&template, t, p);
             list = list.child(
                 row()
                     .key(format!("roster-{}", p.id))
@@ -170,7 +189,7 @@ pub fn roster_section(g: &Gui, d: &Detection, k: &Kit) -> Option<El> {
                     .fill(if on { Color { a: 0.22, ..accent() } } else { Color::TRANSPARENT })
                     .hover_fill(card_hover())
                     .opacity(if p.starter || p.on.is_some() { 1.0 } else { 0.7 })
-                    .on_press(move |g: &mut Gui| g.exec_quiet("assign_player", json!({"id": pid, "roster_id": rid})))
+                    .on_press(move |g: &mut Gui| pick_name(g, &pid, &rid, &shown_as))
                     .child(text(number).font(rune::TextStyle::new(12.0, 600.0)).color(text_color()).w(24.0))
                     .child(label(p.match_name.clone()).grow(1.0).min_w(0.0).truncate())
                     .child(small(if elsewhere.is_empty() { note } else { elsewhere })),
@@ -182,7 +201,46 @@ pub fn roster_section(g: &Gui, d: &Detection, k: &Kit) -> Option<El> {
         }
     }
     body.push(small("Click a name: the player gets that team, and labels can say who they are.").wrap());
+    body.push(next_player_button(g, d, k));
     Some(section("s-who", "Who is this", body))
+}
+
+/// A name picked from the line-up for player `pid`: the list folds away, the status line says
+/// so, and a name label they already had is rewritten to the new name.
+fn pick_name(g: &mut Gui, pid: &str, rid: &str, shown_as: &str) {
+    g.roster_open = None;
+    g.roster_search = rune::TextEdit::new("");
+    let old_label = g.doc.detection(pid).and_then(|d| crate::context_menu::player_label(g, d)).map(|a| a.id.clone());
+    g.exec_quiet("assign_player", json!({"id": pid, "roster_id": rid}));
+    if let Some(lid) = old_label {
+        g.exec_quiet("update_annotation", json!({"id": lid, "patch": {"text": shown_as, "roster_id": rid}}));
+    }
+    g.status = format!("{pid} is now {shown_as}");
+}
+
+/// The next person in the picture without a name (left to right, the same team first).
+pub fn next_unnamed(g: &Gui, d: &Detection) -> Option<String> {
+    let mut people: Vec<&Detection> = g.doc.detections.iter().filter(|x| x.class == football_notes_core::players::Class::Person && x.id != d.id && x.roster_id.is_none() && x.role != football_notes_core::players::Role::Other && x.role != football_notes_core::players::Role::Referee).collect();
+    people.sort_by(|a, b| (a.team != d.team).cmp(&(b.team != d.team)).then(a.foot[0].total_cmp(&b.foot[0])));
+    // After this player in reading order, wrapping round.
+    let same: Vec<&&Detection> = people.iter().filter(|x| x.team == d.team).collect();
+    same.iter().find(|x| x.foot[0] > d.foot[0]).or(same.first()).map(|x| x.id.clone()).or_else(|| people.first().map(|x| x.id.clone()))
+}
+
+fn next_player_button(g: &Gui, d: &Detection, k: &Kit) -> El {
+    let next = next_unnamed(g, d);
+    Button::new("Next unnamed player →")
+        .disabled(next.is_none())
+        .on_press(move |g: &mut Gui| {
+            if let Some(n) = &next {
+                g.select(None);
+                g.selected_player = Some(n.clone());
+                g.roster_open = None;
+            }
+        })
+        .help("Selects the next player in the picture who has no name yet")
+        .build(k)
+        .key("next-player")
 }
 
 /// Line-up names offered in the name dialog for `player`: (text for the button, roster id).
