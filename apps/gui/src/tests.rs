@@ -389,6 +389,146 @@ fn right_click_menus_and_grabbing_in_any_tool() {
     assert!(rt.duplicate_keys().is_empty(), "{:?}", rt.duplicate_keys());
 }
 #[test]
+fn rings_labels_copy_paste_and_help() {
+    use crate::edit::{Handle, Tool};
+    use football_notes_core::annotation::Shape;
+    let dir = tmp("rings");
+    let p = project(&dir, "frame");
+    let mut rt = runtime(&dir);
+    rt.update(|g, _| crate::files::open(g, &p));
+    settle(&mut rt);
+    let d = rt.state.doc.detection("p1").unwrap().clone();
+    let body = [(d.bbox[0] + d.bbox[2]) / 2.0, d.bbox[1] + (d.bbox[3] - d.bbox[1]) * 0.4];
+    let ring_of = |rt: &Runtime<Gui>, id: &str| match &rt.state.doc.annotation(id).unwrap().shape {
+        Shape::Ellipse(e) => (e.center, e.radius),
+        _ => panic!("a ring"),
+    };
+    let label_of = |rt: &Runtime<Gui>, id: &str| match &rt.state.doc.annotation(id).unwrap().shape {
+        Shape::Label(l) => (l.target, l.gap, l.text.clone()),
+        _ => panic!("a label"),
+    };
+
+    // Ring tool: hovering a player shows the ring a click makes; the click fits it to them.
+    rt.update(|g, _| g.tool = Tool::Ring);
+    let a = at(&rt, body);
+    rt.pointer_move(a.0, a.1);
+    settle(&mut rt);
+    assert!(rt.state.ghost && !rt.state.preview.is_empty(), "a preview ring over the player");
+    click_at(&mut rt, body);
+    assert_eq!(rt.state.doc.annotations.len(), 1, "{:?}", rt.state.error);
+    let ring = rt.state.doc.annotations[0].id.clone();
+    let (c, r) = ring_of(&rt, &ring);
+    let fit = Mapping::new(&rt.state.doc).ring_radius(&d, football_notes_core::annotation::Space::Pitch).unwrap();
+    assert_eq!(c, d.pitch.unwrap(), "centred on the feet");
+    assert!((r - (fit * 100.0).round() / 100.0).abs() < 1e-9 && r != 1.0, "sized to the player: {r}");
+    shot(&mut rt, "ring-fit");
+
+    // Label tool: a click on the ring's edge names the player in it; the label points at the
+    // ring's centre and its line starts at the ring.
+    rt.update(|g, _| {
+        g.select(None);
+        g.tool = Tool::Label;
+    });
+    let edge = crate::edit::handles(rt.state.doc.annotation(&ring).unwrap(), &rt.state.doc).iter().find(|h| h.0 == Handle::Radius(0)).unwrap().1;
+    click_at(&mut rt, edge);
+    assert_eq!(rt.state.name_dialog.as_ref().and_then(|d| d.player.clone()).as_deref(), Some("p1"), "the player in the ring");
+    rt.update(|g, _| g.name_dialog.as_mut().unwrap().text = rune::TextEdit::new("(11) J. Doku"));
+    rt.click("name-place");
+    settle(&mut rt);
+    assert_eq!(rt.state.doc.annotations.len(), 2, "{:?}", rt.state.error);
+    let label = rt.state.doc.annotations[1].id.clone();
+    let (target, gap, _) = label_of(&rt, &label);
+    assert_eq!((target, gap), (c, r), "snapped to the ring");
+    shot(&mut rt, "ring-label");
+
+    // Drag the ring: its label follows; resize it: the line still starts at the ring.
+    rt.update(|g, _| {
+        g.tool = Tool::Select;
+        g.select(Some(ring.clone()));
+    });
+    settle(&mut rt);
+    let hs = crate::edit::handles(rt.state.doc.annotation(&ring).unwrap(), &rt.state.doc);
+    let centre = hs[0].1;
+    drag(&mut rt, centre, [centre[0] + 40.0, centre[1] + 6.0]);
+    settle(&mut rt);
+    let (c2, _) = ring_of(&rt, &ring);
+    assert_ne!(c2, c);
+    assert_eq!(label_of(&rt, &label).0, c2, "the label followed");
+    let edge = crate::edit::handles(rt.state.doc.annotation(&ring).unwrap(), &rt.state.doc).iter().find(|h| h.0 == Handle::Radius(0)).unwrap().1;
+    drag(&mut rt, edge, [edge[0] + 15.0, edge[1]]);
+    settle(&mut rt);
+    let (_, r2) = ring_of(&rt, &ring);
+    assert!(r2 > r && label_of(&rt, &label).1 == r2, "gap follows the radius: {r2} {:?}", label_of(&rt, &label));
+    rt.update(|g, _| g.exec_quiet("undo", json!(null)));
+    settle(&mut rt);
+    assert_eq!(label_of(&rt, &label).1, r, "one undo step takes back both");
+
+    // Dragging the label's point onto the ring snaps it; off it, the line starts at the target.
+    rt.update(|g, _| g.select(Some(label.clone())));
+    settle(&mut rt);
+    let tp = crate::edit::handles(rt.state.doc.annotation(&label).unwrap(), &rt.state.doc)[0].1;
+    drag(&mut rt, tp, [tp[0] + 200.0, tp[1] + 120.0]);
+    settle(&mut rt);
+    let off = label_of(&rt, &label);
+    assert!(off.0 != c && off.1 == 1.1, "off the ring: the default gap {off:?}");
+    let ring_px = crate::edit::handles(rt.state.doc.annotation(&ring).unwrap(), &rt.state.doc)[0].1;
+    let tp = crate::edit::handles(rt.state.doc.annotation(&label).unwrap(), &rt.state.doc)[0].1;
+    drag(&mut rt, tp, [ring_px[0] + 3.0, ring_px[1] + 2.0]);
+    settle(&mut rt);
+    let (c3, _) = ring_of(&rt, &ring);
+    assert_eq!(label_of(&rt, &label).0, c3, "back on the ring");
+
+    // Right-click the ring: edit the name, spotlight it.
+    rt.update(|g, _| g.select(None));
+    let ring_px = crate::edit::handles(rt.state.doc.annotation(&ring).unwrap(), &rt.state.doc)[1].1;
+    menu_pick(&mut rt, ring_px, "ring-name");
+    assert_eq!(rt.state.name_dialog.as_ref().and_then(|d| d.edit.clone()).as_deref(), Some(label.as_str()), "edits the attached label");
+    key(&mut rt, Key::Escape, false);
+    menu_pick(&mut rt, ring_px, "ring-spotlight");
+    assert!(rt.state.doc.annotations.iter().any(|a| matches!(a.shape, Shape::Spotlight(_))), "{:?}", rt.state.error);
+    key(&mut rt, Key::Command('z'), true);
+
+    // Copy, paste and duplicate.
+    rt.update(|g, _| g.select(Some(ring.clone())));
+    key(&mut rt, Key::Command('c'), true);
+    assert_eq!(rt.state.clipboard.len(), 1);
+    key(&mut rt, Key::Command('v'), true);
+    assert_eq!(rt.state.doc.annotations.len(), 3, "{:?}", rt.state.error);
+    let pasted = ring_of(&rt, &rt.state.doc.annotations[2].id.clone());
+    assert_ne!(pasted.0, ring_of(&rt, &ring).0, "aside, not on top");
+    key(&mut rt, Key::Command('d'), true);
+    assert_eq!(rt.state.doc.annotations.len(), 4);
+    menu_pick(&mut rt, [8.0, 8.0], "paste");
+    assert_eq!(rt.state.doc.annotations.len(), 5, "pasted where the menu opened");
+    for _ in 0..3 {
+        key(&mut rt, Key::Command('z'), true);
+    }
+
+    // Delete the ring with its label; then ring and name a player in one go.
+    menu_pick(&mut rt, ring_px, "delete-with-label");
+    assert!(rt.state.doc.annotations.is_empty(), "{:?}", rt.state.doc.annotations.iter().map(|a| &a.id).collect::<Vec<_>>());
+    menu_pick(&mut rt, body, "ring-and-name");
+    assert_eq!(rt.state.doc.annotations.len(), 1, "{:?}", rt.state.error);
+    assert_eq!(rt.state.name_dialog.as_ref().and_then(|d| d.player.clone()).as_deref(), Some("p1"));
+    rt.update(|g, _| g.name_dialog.as_mut().unwrap().text = rune::TextEdit::new("Doku"));
+    rt.click("name-place");
+    settle(&mut rt);
+    let ring = rt.state.doc.annotations[0].id.clone();
+    let label = rt.state.doc.annotations[1].id.clone();
+    assert_eq!((label_of(&rt, &label).0, label_of(&rt, &label).1), ring_of(&rt, &ring), "the name snaps to the new ring");
+
+    // The "?" corner: features and shortcuts.
+    rt.click("help");
+    settle(&mut rt);
+    assert!(rt.find("help-panel").is_some() && rt.find("help-tools").is_some());
+    shot(&mut rt, "help");
+    key(&mut rt, Key::Escape, false);
+    assert!(rt.find("help-panel").is_none());
+    key(&mut rt, Key::Text("?".into()), false);
+    assert!(rt.state.help_open);
+    assert!(rt.duplicate_keys().is_empty(), "{:?}", rt.duplicate_keys());
+}
+#[test]
 fn zooming_panning_and_locking_the_view() {
     let dir = tmp("view");
     let p = project(&dir, "frame");

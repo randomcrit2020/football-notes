@@ -2,6 +2,7 @@
 //! from the same flattened primitives the renderer paints, so it is already in perspective),
 //! selection handles, and the pointer gestures.
 
+use football_notes_core::annotation::Annotation;
 use football_notes_render::hit;
 use football_notes_render::prim::Prim;
 use rune::{Color, Drag, El, LineCap, MagnifyEvent, Phase, Shape, SurfaceFit, Tx, WheelEvent, canvas, el};
@@ -38,6 +39,19 @@ pub fn viewport(g: &Gui) -> El {
                 }
                 return;
             }
+            // The Ring tool over a player: the ring a click would make.
+            if g.tool == Tool::Ring && g.gesture.is_none() {
+                let m = ViewMap::new(g);
+                let p = m.to_frame([e.x, e.y]);
+                if edit::Mapping::new(&g.doc).player_at(p).is_some() && crate::context_menu::drawing_at(g, p, m.scale).is_none() {
+                    refresh_draft(g, Tool::Ring, &[p, p]);
+                    g.ghost = true;
+                } else if g.ghost {
+                    g.preview.clear();
+                    g.ghost = false;
+                }
+                return;
+            }
             if let Some(Gesture::Draw { tool, points }) = &g.gesture
                 && tool.is_multi_click()
             {
@@ -61,6 +75,8 @@ pub fn viewport(g: &Gui) -> El {
         .child(picture)
         .child(overlay)
         .child(view_bar(g))
+        .child(crate::help::button(g))
+        .children(crate::help::panel(g))
 }
 
 fn overlay(g: &Gui, m: &ViewMap) -> Shape {
@@ -174,6 +190,10 @@ fn on_drag(g: &mut Gui, d: &mut Drag, _tx: &mut Tx) {
 
 fn down(g: &mut Gui, m: &ViewMap, p: edit::Px, view: [f32; 2], clicks: u32) {
     g.error = None;
+    if g.ghost {
+        g.preview.clear();
+        g.ghost = false;
+    }
     let tool = g.tool;
     match tool {
         Tool::Select => {
@@ -235,14 +255,18 @@ fn grab_handle(g: &mut Gui, m: &ViewMap, p: edit::Px) -> bool {
     }
 }
 
-/// A click (no drag) in a drawing tool on a drawing selects it instead of drawing.
-fn click_selects(g: &mut Gui, points: &[edit::Px], p: edit::Px) -> bool {
+/// A click (no drag) in a drawing tool on a drawing selects it instead of drawing (except a
+/// ring in the Label tool: that click labels it).
+fn click_selects(g: &mut Gui, tool: Tool, points: &[edit::Px], p: edit::Px) -> bool {
     let m = ViewMap::new(g);
     let still = points.iter().all(|q| ((q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2)).sqrt() * (m.scale as f64) < 4.0);
     if !still {
         return false;
     }
-    match crate::context_menu::drawing_at(g, p, m.scale) {
+    let hit = crate::context_menu::drawing_at(g, p, m.scale);
+    let ring = hit.as_ref().and_then(|id| g.doc.annotation(id)).is_some_and(|a| matches!(a.shape, football_notes_core::annotation::Shape::Ellipse(_)));
+    match hit {
+        Some(_) if tool == Tool::Label && ring => false,
         Some(id) => {
             g.preview.clear();
             g.select(Some(id));
@@ -251,6 +275,15 @@ fn click_selects(g: &mut Gui, points: &[edit::Px], p: edit::Px) -> bool {
         }
         None => false,
     }
+}
+
+/// The preview of a drawing being dragged, with the labels attached to it (a ring's).
+fn show_moving(g: &mut Gui, original: &Annotation, a: &Annotation) {
+    let mut prims = g.flatten(a);
+    for l in edit::followers(original, a, &g.doc) {
+        prims.extend(g.flatten(&l));
+    }
+    g.preview = prims;
 }
 
 fn drag_to(g: &mut Gui, p: edit::Px, view: [f32; 2]) {
@@ -270,13 +303,13 @@ fn drag_to(g: &mut Gui, p: edit::Px, view: [f32; 2]) {
         }
         Gesture::Handle { original, handle, .. } => {
             if let Some(a) = edit::move_handle(&original, handle, p, &g.doc) {
-                g.preview = g.flatten(&a);
+                show_moving(g, &original, &a);
                 g.gesture = Some(Gesture::Handle { original, handle, current: a });
             }
         }
         Gesture::Move { original, from, .. } => {
             if let Some(a) = edit::translate(&original, from, p, &g.doc) {
-                g.preview = g.flatten(&a);
+                show_moving(g, &original, &a);
                 g.gesture = Some(Gesture::Move { original, from, current: a });
             }
         }
@@ -297,10 +330,12 @@ fn up(g: &mut Gui, p: edit::Px) {
         Gesture::Draw { tool, points } if tool.is_multi_click() => {
             g.gesture = Some(Gesture::Draw { tool, points });
         }
-        Gesture::Draw { points, .. } if click_selects(g, &points, p) => {}
+        Gesture::Draw { tool, points } if click_selects(g, tool, &points, p) => {}
         Gesture::Draw { tool: Tool::Label, .. } => {
             g.preview.clear();
-            let hit = edit::Mapping::new(&g.doc).player_at(p).map(|d| (d.id.clone(), d.roster_id.is_some()));
+            let m = edit::Mapping::new(&g.doc);
+            let ringed = m.ring_at(p, m.space()).and_then(|(c, r)| m.player_in_ring(c, r, m.space()));
+            let hit = m.player_at(p).or(ringed).map(|d| (d.id.clone(), d.roster_id.is_some()));
             if let Some((id, true)) = &hit {
                 // Who this is is known: the label says it.
                 g.exec("label_player", json!({"id": id}), Some(Box::new(select_new)));
@@ -315,11 +350,21 @@ fn up(g: &mut Gui, p: edit::Px) {
         Gesture::Handle { original, current, .. } | Gesture::Move { original, current, .. } => {
             let patch = edit::diff(&original, &current);
             if patch.as_object().is_some_and(|o| !o.is_empty()) {
-                // Show the moved drawing until the new picture arrives.
-                if let Some(i) = g.doc.annotations.iter().position(|a| a.id == current.id) {
-                    g.doc.annotations[i] = current.clone();
+                // A ring's labels follow it, in the same undo step.
+                let followers = edit::followers(&original, &current, &g.doc);
+                let mut updates = vec![json!({"id": current.id, "patch": patch})];
+                for l in &followers {
+                    if let Some(before) = g.doc.annotation(&l.id) {
+                        updates.push(json!({"id": l.id, "patch": edit::diff(before, l)}));
+                    }
                 }
-                g.exec_quiet("update_annotation", json!({"id": current.id, "patch": patch}));
+                // Show the moved drawings until the new picture arrives.
+                for a in std::iter::once(&current).chain(&followers) {
+                    if let Some(i) = g.doc.annotations.iter().position(|x| x.id == a.id) {
+                        g.doc.annotations[i] = a.clone();
+                    }
+                }
+                g.exec_quiet("update_annotations", json!({"updates": updates}));
             } else {
                 g.preview.clear();
             }

@@ -311,6 +311,12 @@ pub struct Gui {
     pub template: TextEdit,
     template_seen: String,
     pub font_family: TextEdit,
+    /// The preview shows where a click would put a ring (the Ring tool over a player).
+    pub ghost: bool,
+    /// Drawings copied with Ctrl+C or the right-click menu.
+    pub clipboard: Vec<football_notes_core::annotation::Annotation>,
+    /// The "?" panel of features and shortcuts is open.
+    pub help_open: bool,
     /// The label inspector shows a field for a font name typed in.
     pub font_custom: Option<CustomFont>,
 }
@@ -360,6 +366,9 @@ impl Gui {
             template_seen: String::new(),
             font_family: TextEdit::new(""),
             font_custom: None,
+            ghost: false,
+            clipboard: Vec::new(),
+            help_open: false,
         };
         g.worker.submit(Job::Refresh);
         g.drain();

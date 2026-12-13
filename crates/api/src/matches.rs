@@ -1,6 +1,7 @@
 //! Match data in the app: loading TheAnalyst files or pasted line-ups, linking them to the frame
 //! or the whole gallery, naming players, and fonts for labels.
 
+use football_notes_core::annotation::{Shape, Space};
 use football_notes_core::command::Command;
 use football_notes_core::fixture::{self, Match, MatchTeam, Side};
 use football_notes_core::players::{Class, Team};
@@ -277,11 +278,28 @@ impl App {
             (_, Some((team, p))) => fixture::label_text(&template, team, p),
             _ => return Err(invalid(format!("{id} is not linked to a line-up player: assign_player with roster_id first, or give text"))),
         };
-        let (space, target) = match (doc.calibration.is_some(), d.pitch) {
-            (true, Some(p)) => ("pitch", json!([round2(p[0]), round2(p[1])])),
-            _ => ("screen", json!([round2(d.foot[0]), round2(d.foot[1])])),
+        let (space, at) = match (doc.calibration.is_some(), d.pitch) {
+            (true, Some(p)) => (Space::Pitch, p),
+            _ => (Space::Screen, d.foot),
         };
-        let mut ann = json!({"type": "label", "text": label, "target": target, "space": space, "layer": "top"});
+        // A ring around the player: point at its centre and start the line at its edge.
+        let ring = doc
+            .annotations
+            .iter()
+            .filter(|a| a.space == space && !a.hidden)
+            .filter_map(|a| match &a.shape {
+                Shape::Ellipse(e) => Some((e.center, e.radius)),
+                _ => None,
+            })
+            .map(|(c, r)| (c, r, ((c[0] - at[0]).powi(2) + (c[1] - at[1]).powi(2)).sqrt()))
+            .filter(|(_, r, d)| *d <= r.max(if space == Space::Pitch { 0.6 } else { 15.0 }))
+            .min_by(|a, b| a.2.total_cmp(&b.2));
+        let target = ring.map_or(at, |r| r.0);
+        let space_name = if space == Space::Pitch { "pitch" } else { "screen" };
+        let mut ann = json!({"type": "label", "text": label, "target": [round2(target[0]), round2(target[1])], "space": space_name, "layer": "top"});
+        if let Some((_, r, _)) = ring {
+            ann["gap"] = json!(r);
+        }
         if text.is_none()
             && let Some(r) = &d.roster_id
         {

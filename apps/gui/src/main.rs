@@ -8,6 +8,7 @@
 
 mod camera_view;
 mod context_menu;
+mod help;
 mod edit;
 mod files;
 mod gallery_view;
@@ -107,6 +108,17 @@ fn on_key(g: &mut Gui, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Command('s') => files::save(g),
         Key::Command('o') => files::open_dialog(tx),
         Key::Command('e') => files::export(g, tx),
+        Key::Command('c') if g.mode == Mode::Editor => match g.selected.clone() {
+            Some(id) => context_menu::copy(g, &id),
+            None => return false,
+        },
+        Key::Command('v') if g.mode == Mode::Editor && !g.clipboard.is_empty() && g.has_picture() => context_menu::paste(g, None),
+        Key::Command('d') if g.mode == Mode::Editor => match g.selected.clone() {
+            Some(id) => context_menu::duplicate(g, &id),
+            None => return false,
+        },
+        Key::Function(1) => g.help_open = !g.help_open,
+        Key::Text(t) if t == "?" && !ev.mods.cmd => g.help_open = !g.help_open,
         Key::Command('0') => g.fit_view(),
         Key::Command('1') => g.actual_pixels(),
         Key::Command('=' | '+') => g.zoom_by(1.25, None),
@@ -121,7 +133,9 @@ fn on_key(g: &mut Gui, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
         }
         Key::Escape => {
-            if g.gesture.is_some() {
+            if g.help_open {
+                g.help_open = false;
+            } else if g.gesture.is_some() {
                 g.cancel();
             } else {
                 g.select(None);

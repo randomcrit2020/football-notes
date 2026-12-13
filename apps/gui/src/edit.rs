@@ -88,12 +88,12 @@ impl Tool {
     pub fn hint(self) -> &'static str {
         match self {
             Tool::Select => "Click a drawing to select it; drag it or its handles to move them. Delete removes it.",
-            Tool::Ring => "Click a player (or the grass) for a ring; drag to size it.",
+            Tool::Ring => "Click a player for a ring that fits them (or the grass); drag to size it. Right-click a ring to name it.",
             Tool::Arrow(_) => "Drag from start to end. Starting on a player starts at their feet.",
             Tool::Zone => "Click the corners, then press Enter or double-click.",
             Tool::Link => "Click the players to link, then press Enter or double-click.",
             Tool::Distance => "Drag between two points (or players).",
-            Tool::Label => "Click a player to name them.",
+            Tool::Label => "Click a player or a ring to name them; on a ring the line starts at its edge.",
             Tool::Spotlight => "Drag over the area to keep lit.",
             Tool::Freehand => "Draw with the mouse.",
             Tool::Camera => "How the camera fits: drag a dot or a line end to where it really is, or a yellow pitch line onto the real one.",
@@ -145,6 +145,72 @@ impl<'a> Mapping<'a> {
             .min_by(|a, b| area(a.bbox).total_cmp(&area(b.bbox)))
     }
 
+    /// The visible ring (in `space`) under `px`: the pointer inside it or near its edge, the
+    /// nearest centre winning. Its centre and radius.
+    pub fn ring_at(&self, px: Px, space: Space) -> Option<(Px, f64)> {
+        let p = self.to_space(px, space)?;
+        let slack = if space == Space::Pitch { 0.5 } else { 10.0 };
+        self.rings(space).filter(|(c, r)| dist(*c, p) <= r * 1.2 + slack).min_by(|a, b| dist(a.0, p).total_cmp(&dist(b.0, p)))
+    }
+
+    /// The visible ring around point `p` (already in `space`), such as a player's feet.
+    pub fn ring_around(&self, p: Px, space: Space) -> Option<(Px, f64)> {
+        self.rings(space).filter(|(c, r)| dist(*c, p) <= r.max(if space == Space::Pitch { 0.6 } else { 15.0 })).min_by(|a, b| dist(a.0, p).total_cmp(&dist(b.0, p)))
+    }
+
+    fn rings(&self, space: Space) -> impl Iterator<Item = (Px, f64)> + 'a {
+        self.doc.annotations.iter().filter(move |a| a.space == space && !a.hidden).filter_map(|a| match &a.shape {
+            Shape::Ellipse(e) => Some((e.center, e.radius)),
+            _ => None,
+        })
+    }
+
+    /// Where a label pointing at `px` attaches: a ring (its centre, and its radius as the gap, so
+    /// the pointer line starts at the ring), a ringed player's ring, a player's feet, or the point.
+    pub fn label_anchor(&self, px: Px, space: Space) -> Option<(Px, Option<f64>)> {
+        if let Some((c, r)) = self.ring_at(px, space) {
+            return Some((c, Some(r)));
+        }
+        let at = self.snap(px, space)?;
+        if self.player_at(px).is_some()
+            && let Some((c, r)) = self.ring_around(at, space)
+        {
+            return Some((c, Some(r)));
+        }
+        Some((at, None))
+    }
+
+    /// A ring that fits around player `d`: a little wider than their box at their feet.
+    pub fn ring_radius(&self, d: &football_notes_core::players::Detection, space: Space) -> Option<f64> {
+        let half = match space {
+            Space::Pitch => {
+                let a = self.to_space([d.bbox[0], d.foot[1]], space)?;
+                let b = self.to_space([d.bbox[2], d.foot[1]], space)?;
+                return Some((dist(a, b) / 2.0 * 1.25).clamp(0.5, 1.6));
+            }
+            Space::Screen => (d.bbox[2] - d.bbox[0]) / 2.0,
+        };
+        Some((half * 1.25).clamp(10.0, 80.0))
+    }
+
+    /// The person standing in the ring centred at `center` (in `space`), if any.
+    pub fn player_in_ring(&self, center: Px, radius: f64, space: Space) -> Option<&'a football_notes_core::players::Detection> {
+        self.doc
+            .detections
+            .iter()
+            .filter(|d| d.class == Class::Person)
+            .filter_map(|d| {
+                let at = match space {
+                    Space::Pitch => d.pitch.or_else(|| self.to_space(d.foot, space))?,
+                    Space::Screen => d.foot,
+                };
+                let r = dist(at, center);
+                (r <= radius.max(if space == Space::Pitch { 0.6 } else { 15.0 })).then_some((d, r))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(d, _)| d)
+    }
+
     /// `px` in `space`, snapped to a player's feet when it lands on a player.
     pub fn snap(&self, px: Px, space: Space) -> Option<Px> {
         if let Some(d) = self.player_at(px) {
@@ -188,10 +254,13 @@ pub fn build(tool: Tool, points: &[Px], doc: &Document) -> Option<Value> {
         Tool::Select | Tool::Camera => return None,
         Tool::Ring => {
             let center = m.snap(first, space)?;
-            // Dragging sets the radius; a click uses the default (1 m, or 30 px on screen).
+            // Dragging sets the radius; a click on a player fits the ring to them, elsewhere
+            // the default (1 m, or 30 px on screen).
             let radius = if dragged {
                 let edge = m.to_space(last, space)?;
                 dist(center, edge).max(0.3)
+            } else if let Some(r) = m.player_at(first).and_then(|d| m.ring_radius(d, space)) {
+                r
             } else if space == Space::Pitch {
                 1.0
             } else {
@@ -243,9 +312,14 @@ pub fn build(tool: Tool, points: &[Px], doc: &Document) -> Option<Value> {
             json!({"type": "spotlight", "holes": [{"kind": "circle", "center": tidy(center, space), "radius": (radius * 100.0).round() / 100.0}]})
         }
         Tool::Label => {
-            // Text comes from the player picker; this only places it.
-            let target = m.snap(first, space)?;
-            json!({"type": "label", "text": "Name", "target": tidy(target, space), "layer": "top"})
+            // Text comes from the player picker; this only places it. On a ring (or a ringed
+            // player) the pointer line starts at the ring.
+            let (target, ring) = m.label_anchor(first, space)?;
+            let mut v = json!({"type": "label", "text": "Name", "target": tidy(target, space), "layer": "top"});
+            if let Some(r) = ring {
+                v["gap"] = json!(r);
+            }
+            v
         }
     };
     let mut v = shape;
@@ -376,6 +450,13 @@ pub fn move_handle(a: &Annotation, handle: Handle, px: Px, doc: &Document) -> Op
     let m = Mapping::new(doc);
     let mut out = a.clone();
     match handle {
+        Handle::Point(_) if matches!(a.shape, Shape::Label(_)) => {
+            // A label's point snaps onto rings and players, and starts its line at the ring.
+            let (target, ring) = m.label_anchor(px, a.space)?;
+            let Shape::Label(x) = &mut out.shape else { return None };
+            x.target = target;
+            x.gap = ring.unwrap_or(LABEL_GAP);
+        }
         Handle::Point(i) => {
             let mut pts = points(a);
             *pts.get_mut(i)? = m.to_space(px, a.space)?;
@@ -400,6 +481,38 @@ pub fn move_handle(a: &Annotation, handle: Handle, px: Px, doc: &Document) -> Op
         }
     }
     Some(out)
+}
+
+/// A label's gap when it points at no ring (the document default).
+const LABEL_GAP: f64 = 1.1;
+
+/// The labels attached to ring `before` (pointing at its centre), moved and resized to follow
+/// it as `after`. Not a ring, or nothing attached: empty.
+pub fn followers(before: &Annotation, after: &Annotation, doc: &Document) -> Vec<Annotation> {
+    let (Shape::Ellipse(b), Shape::Ellipse(a)) = (&before.shape, &after.shape) else { return Vec::new() };
+    if b.center == a.center && b.radius == a.radius {
+        return Vec::new();
+    }
+    attached_labels(before, doc)
+        .into_iter()
+        .map(|l| {
+            let mut l = l.clone();
+            if let Shape::Label(x) = &mut l.shape {
+                x.target = a.center;
+                if (x.gap - b.radius).abs() < 0.05 * b.radius.max(1.0) {
+                    x.gap = a.radius;
+                }
+            }
+            l
+        })
+        .collect()
+}
+
+/// The labels pointing at ring `ring`'s centre.
+pub fn attached_labels<'d>(ring: &Annotation, doc: &'d Document) -> Vec<&'d Annotation> {
+    let Shape::Ellipse(e) = &ring.shape else { return Vec::new() };
+    let eps = if ring.space == Space::Pitch { 0.05 } else { 1.0 };
+    doc.annotations.iter().filter(|a| a.space == ring.space && matches!(&a.shape, Shape::Label(l) if dist(l.target, e.center) <= eps)).collect()
 }
 
 /// The drawing dragged as a whole from frame pixel `from` to `to`: in pitch space every point

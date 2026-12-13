@@ -231,9 +231,18 @@ watch; its changes show up straight away. `--models` and `--device` work as in t
   its text. A label's font is one dropdown: fonts in use, suggestions and downloaded Google
   Fonts, plus "Google Font…" (type any fonts.google.com family; Enter downloads it once) and
   "Font on this computer…".
-- **Right-click:** a menu for what is under the pointer. A drawing: edit text (labels), hide,
-  duplicate, layer, bring forward / send backward, delete. A player: name (or edit the name
-  label), ring, team or role. In the Camera tool: delete a hand-placed point, or put a moved one
+- **Rings and labels:** a click with the Ring tool on a player makes a ring sized to them
+  (hovering shows it first); drag its dots to adjust. A label placed or dragged onto a ring, or
+  onto a ringed player, points at the ring's centre and its line starts at the ring's edge;
+  moving or resizing the ring takes its label along (one undo step).
+- **Copy and paste:** Ctrl+C / Ctrl+V (also into another picture of a gallery: pitch drawings
+  land on the same place on the pitch), Ctrl+D duplicates, right-click empty space to paste
+  there.
+- **"?" (bottom right, F1 or ?):** every feature and shortcut in one list.
+- **Right-click:** a menu for what is under the pointer. A drawing: copy, duplicate, edit text
+  (labels), hide, layer, bring forward / send backward, delete. A ring also: add or edit its
+  name label, spotlight it, glow, delete with its label. A player: name (or edit the name
+  label), ring, ring and name, spotlight, team or role. In the Camera tool: delete a hand-placed point, or put a moved one
   back. Empty space: the view and the select tool. During a zone or link, right-click finishes it.
 - **Drawings list:** at the top of the right panel, every drawing grouped by layer (top first)
   with what it is ("Run arrow, 14 m", "Ring on (8) César Palacios"). Click one to select and

@@ -3,7 +3,7 @@
 //! team), a hand fix in the Camera tool (delete or put back), or empty space (the view).
 //! Right-click during a multi-click drawing finishes it instead.
 
-use football_notes_core::annotation::{Layer, Shape};
+use football_notes_core::annotation::{Layer, Shape, Space};
 use football_notes_render::hit;
 use rune::{PointerEvent, PopupItem, PopupMenu, Tx};
 use serde_json::json;
@@ -105,21 +105,36 @@ pub fn menu(g: &Gui, target: &Target) -> PopupMenu {
         Target::Drawing(id) => {
             let Some(a) = g.doc.annotation(id) else { return view(PopupMenu::new()) };
             let mut m = PopupMenu::new();
-            if matches!(a.shape, Shape::Label(_)) {
-                m = m.item(item("rename", "Edit text…"));
+            let attached = !edit::attached_labels(a, &g.doc).is_empty();
+            match &a.shape {
+                Shape::Label(_) => m = m.item(item("rename", "Edit text…")),
+                Shape::Ellipse(e) => {
+                    m = m
+                        .item(item("ring-name", if attached { "Edit name…" } else { "Add a name label…" }))
+                        .item(item("ring-spotlight", "Spotlight it"))
+                        .item(item("ring-glow", "Glow").checked(e.glow))
+                        .separator();
+                }
+                _ => {}
             }
             let layer = PopupMenu::new()
                 .item(item("layer-top", "Top").checked(a.layer == Layer::Top))
                 .item(item("layer-over", "Over the players").checked(a.layer == Layer::OverPlayers))
                 .item(item("layer-under", "Under the players").checked(a.layer == Layer::UnderPlayers));
-            m.item(item("hide", "Hide"))
-                .item(item("duplicate", "Duplicate"))
+            m = m
+                .item(item("copy", "Copy (Ctrl+C)"))
+                .item(item("duplicate", "Duplicate (Ctrl+D)"))
+                .item(item("hide", "Hide"))
                 .separator()
                 .submenu("Layer", layer)
                 .item(item("forward", "Bring forward"))
                 .item(item("backward", "Send backward"))
                 .separator()
-                .item(item("delete", "Delete (Del)"))
+                .item(item("delete", "Delete (Del)"));
+            if attached {
+                m = m.item(item("delete-with-label", "Delete with its label"));
+            }
+            m
         }
         Target::Player(id) => {
             let d = g.doc.detection(id);
@@ -128,7 +143,12 @@ pub fn menu(g: &Gui, target: &Target) -> PopupMenu {
             if label.is_some() {
                 m = m.item(item("rename-player", "Edit name…"));
             }
-            m = m.item(item("name", if label.is_some() { "Add another name label…" } else { "Name…" })).item(item("ring", "Ring"));
+            m = m.item(item("name", if label.is_some() { "Add another name label…" } else { "Name…" }));
+            let ringed = d.is_some_and(|d| player_ring(g, d).is_some());
+            if !ringed {
+                m = m.item(item("ring", "Ring")).item(item("ring-and-name", "Ring and name…"));
+            }
+            m = m.item(item("spotlight", "Spotlight"));
             let mut team = PopupMenu::new();
             for t in &g.doc.teams {
                 let name = if t.name.is_empty() { format!("Team {}", t.id) } else { t.name.clone() };
@@ -154,6 +174,9 @@ pub fn menu(g: &Gui, target: &Target) -> PopupMenu {
             let mut m = PopupMenu::new();
             if g.tool != Tool::Select {
                 m = m.item(item("tool-select", "Select and move (V)"));
+            }
+            if !g.clipboard.is_empty() {
+                m = m.item(item("paste", "Paste here (Ctrl+V)"));
             }
             if hidden {
                 m = m.item(item("show-all", "Show hidden drawings"));
@@ -191,7 +214,8 @@ pub fn act(g: &mut Gui, target: &Target, p: Px, id: &str) {
             let updates: Vec<_> = g.doc.annotations.iter().filter(|a| a.hidden).map(|a| json!({"id": a.id, "patch": {"hidden": false}})).collect();
             g.exec_quiet("update_annotations", json!({"updates": updates}));
         }
-        (Target::Drawing(d), _) => drawing_action(g, d, p, id),
+        (_, "paste") => paste(g, Some(p)),
+        (Target::Drawing(d), _) => drawing_action(g, d, id),
         (Target::Player(pid), _) => player_action(g, pid, id),
         (Target::Camera(_, Some(fix)), "cam-delete") => camera_view::remove_fix(g, *fix),
         (_, "cam-reset") => g.exec("adjust_camera", json!({"edits": [{"op": "reset_all"}]}), None),
@@ -200,17 +224,34 @@ pub fn act(g: &mut Gui, target: &Target, p: Px, id: &str) {
     }
 }
 
-fn drawing_action(g: &mut Gui, id: &str, p: Px, action: &str) {
+fn drawing_action(g: &mut Gui, id: &str, action: &str) {
     g.select(Some(id.to_string()));
     match action {
         "rename" => rename(g, id),
         "hide" => crate::panels::set_hidden(g, id, true),
-        "duplicate" => {
-            let Some(a) = g.doc.annotation(id).cloned() else { return };
-            // A little down and to the right, so the copy is seen.
-            let mut copy = edit::translate(&a, p, [p[0] + 24.0, p[1] + 24.0], &g.doc).unwrap_or(a);
-            copy.id = String::new();
-            g.exec("add_annotation", json!({"annotation": copy}), Some(Box::new(select_new)));
+        "duplicate" => duplicate(g, id),
+        "copy" => copy(g, id),
+        "ring-name" => name_ring(g, id),
+        "ring-glow" => {
+            if let Some(Shape::Ellipse(e)) = g.doc.annotation(id).map(|a| &a.shape) {
+                let glow = !e.glow;
+                g.patch_selected(json!({"glow": glow}), true);
+            }
+        }
+        "ring-spotlight" => {
+            if let Some((a, Shape::Ellipse(e))) = g.doc.annotation(id).map(|a| (a, &a.shape)) {
+                let (space, center, radius) = (a.space, e.center, e.radius);
+                spotlight(g, space, center, radius * 1.8);
+            }
+        }
+        "delete-with-label" => {
+            let Some(ring) = g.doc.annotation(id).cloned() else { return };
+            let mut ids: Vec<String> = edit::attached_labels(&ring, &g.doc).iter().map(|a| a.id.clone()).collect();
+            ids.push(id.to_string());
+            g.select(None);
+            for id in ids {
+                g.exec_quiet("delete_annotation", json!({"id": id}));
+            }
         }
         "layer-top" => g.patch_selected(json!({"layer": "top"}), true),
         "layer-over" => g.patch_selected(json!({"layer": "over_players"}), true),
@@ -246,11 +287,99 @@ fn player_action(g: &mut Gui, pid: &str, action: &str) {
                 g.exec("add_annotation", args, Some(Box::new(select_new)));
             }
         }
+        "ring-and-name" => {
+            if let Some(args) = edit::build(Tool::Ring, &[d.foot, d.foot], &g.doc) {
+                // The name comes after the ring (the worker runs them in order), so the label
+                // snaps to it.
+                g.exec("add_annotation", args, Some(Box::new(select_new)));
+                if d.roster_id.is_some() {
+                    g.exec("label_player", json!({"id": pid}), Some(Box::new(select_new)));
+                } else {
+                    g.name_dialog = Some(NameDialog { target: d.foot, player: Some(d.id.clone()), text: rune::TextEdit::new(""), edit: None });
+                }
+            }
+        }
+        "spotlight" => {
+            let m = edit::Mapping::new(&g.doc);
+            let space = m.space();
+            let Some(at) = m.snap(d.foot, space) else { return };
+            let r = m.ring_radius(&d, space).unwrap_or(if space == Space::Pitch { 1.0 } else { 30.0 });
+            spotlight(g, space, at, r * 1.8);
+        }
         a if a.starts_with("team:") => g.exec_quiet("assign_player", json!({"id": pid, "team": &a[5..], "role": "outfield"})),
         a if a.starts_with("role:") => {
             let role = &a[5..];
             g.exec_quiet("assign_player", json!({"id": pid, "role": role, "team": if role == "goalkeeper" { d.team.clone() } else { None }}));
         }
         _ => {}
+    }
+}
+
+/// The ring around detection `d`, if one is drawn.
+fn player_ring(g: &Gui, d: &football_notes_core::players::Detection) -> Option<(Px, f64)> {
+    let m = edit::Mapping::new(&g.doc);
+    let space = m.space();
+    m.ring_around(m.snap(d.foot, space)?, space)
+}
+
+/// Names the player in ring `id`: edits the label already attached, labels a player known from
+/// the line-up, or asks for the name. The label points at the ring and starts at its edge.
+pub fn name_ring(g: &mut Gui, id: &str) {
+    let Some(ring) = g.doc.annotation(id).cloned() else { return };
+    let Shape::Ellipse(e) = &ring.shape else { return };
+    if let Some(l) = edit::attached_labels(&ring, &g.doc).first().map(|a| a.id.clone()) {
+        rename(g, &l);
+        return;
+    }
+    let m = edit::Mapping::new(&g.doc);
+    let player = m.player_in_ring(e.center, e.radius, ring.space).map(|d| (d.id.clone(), d.roster_id.is_some()));
+    let Some(at) = m.to_pixel(e.center, ring.space) else { return };
+    match player {
+        Some((pid, true)) => g.exec("label_player", json!({"id": pid}), Some(Box::new(select_new))),
+        other => g.name_dialog = Some(NameDialog { target: at, player: other.map(|p| p.0), text: rune::TextEdit::new(""), edit: None }),
+    }
+}
+
+/// Adds a spotlight with one round hole.
+fn spotlight(g: &mut Gui, space: Space, center: Px, radius: f64) {
+    let sp = if space == Space::Pitch { "pitch" } else { "screen" };
+    let r = (radius * 100.0).round() / 100.0;
+    g.exec("add_annotation", json!({"annotation": {"type": "spotlight", "space": sp, "holes": [{"kind": "circle", "center": center, "radius": r}]}}), Some(Box::new(select_new)));
+}
+
+/// Copies drawing `id` (Ctrl+C).
+pub fn copy(g: &mut Gui, id: &str) {
+    if let Some(a) = g.doc.annotation(id) {
+        g.clipboard = vec![a.clone()];
+        g.status = format!("Copied: {}", crate::panels::describe_drawing(g, a));
+    }
+}
+
+/// A copy of drawing `id` beside it (Ctrl+D).
+pub fn duplicate(g: &mut Gui, id: &str) {
+    if let Some(a) = g.doc.annotation(id).cloned() {
+        place_copies(g, vec![a], None);
+    }
+}
+
+/// Pastes the copied drawings (Ctrl+V): where they were (in another picture of a gallery, the
+/// same place on the pitch), a little aside if that spot is taken, or at `at` from the menu.
+pub fn paste(g: &mut Gui, at: Option<Px>) {
+    let copies = g.clipboard.clone();
+    place_copies(g, copies, at);
+}
+
+fn place_copies(g: &mut Gui, copies: Vec<football_notes_core::annotation::Annotation>, at: Option<Px>) {
+    for a in copies {
+        let first = edit::handles(&a, &g.doc).first().map(|h| h.1);
+        let taken = g.doc.annotations.iter().any(|x| x.shape == a.shape);
+        let moved = match (at, first) {
+            (Some(p), Some(h)) => edit::translate(&a, h, p, &g.doc),
+            (None, Some(h)) if taken => edit::translate(&a, h, [h[0] + 24.0, h[1] + 24.0], &g.doc),
+            _ => None,
+        };
+        let mut copy = moved.unwrap_or(a);
+        copy.id = String::new();
+        g.exec("add_annotation", json!({"annotation": copy}), Some(Box::new(select_new)));
     }
 }
