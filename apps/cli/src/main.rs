@@ -1,5 +1,6 @@
 mod detect;
 mod project;
+mod track;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -159,6 +160,35 @@ enum Command {
         #[arg(long)]
         overlay_dir: Option<PathBuf>,
     },
+    /// Make a clip of one shot of a video, as the app does: the camera in every frame and the
+    /// players followed through it (<out>/<video>-<from>-<to>.clip.json, which the app opens). Writes a
+    /// debug video with the pitch lines and player track ids, and with --follow, a clip project
+    /// where a ring, a label and the route painted on the grass follow that player, as a video.
+    Track {
+        video: PathBuf,
+        /// First frame of the shot.
+        #[arg(long)]
+        from: u64,
+        /// Last frame of the shot (included).
+        #[arg(long)]
+        to: u64,
+        #[arg(long, default_value = "track-out")]
+        out: PathBuf,
+        /// Follow the player nearest this pixel (x,y) in the first frame.
+        #[arg(long)]
+        follow: Option<String>,
+        /// Follow this track id (from the debug video).
+        #[arg(long)]
+        follow_track: Option<usize>,
+        /// Label for the followed player.
+        #[arg(long)]
+        label: Option<String>,
+        /// Analyse again even when <out>/analysis.json is for the same frames.
+        #[arg(long)]
+        redo: bool,
+        #[command(flatten)]
+        models: ModelArgs,
+    },
     /// Convert image pixels to pitch metres (on the grass) using a project's calibration.
     Locate {
         project: PathBuf,
@@ -291,6 +321,26 @@ fn main() -> Result<()> {
         }
         Command::Render { project, output, mask, no_occlusion, save_mask, font } => project::render(&project, &output, mask.as_deref(), !no_occlusion, save_mask.as_deref(), &font),
         Command::Locate { project, pixels } => project::locate(&project, &pixels),
+        Command::Track { video, from, to, out, follow, follow_track, label, redo, models } => {
+            let follow = follow
+                .map(|s| -> Result<[f64; 2]> {
+                    let (x, y) = s.split_once([',', ' ']).context("--follow takes x,y")?;
+                    Ok([x.trim().parse()?, y.trim().parse()?])
+                })
+                .transpose()?;
+            track::run(track::Args {
+                video,
+                from,
+                to,
+                out,
+                follow,
+                follow_track,
+                label,
+                models: models.models.clone().unwrap_or_else(find_models),
+                providers: providers_for(models.device, &cuda_dirs),
+                redo,
+            })
+        }
         Command::Detect { projects, models, no_sam, overlay_dir } => detect::run(App::new(models.config(&cuda_dirs, 0)), &projects, !no_sam, overlay_dir.as_deref()),
         Command::Calibrate { images, models, out_dir, device, no_lines, project_dir } => {
             let providers = providers_for(device, &cuda_dirs);

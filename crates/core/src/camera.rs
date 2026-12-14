@@ -1,4 +1,5 @@
-//! Pinhole broadcast camera: square pixels, no skew, no lens distortion.
+//! Broadcast camera: a pinhole with square pixels and no skew, plus optional radial lens
+//! distortion (one term).
 
 use nalgebra::{Matrix3, Matrix3x4, Point2, Point3, Rotation3, Vector2, Vector3};
 use serde::{Deserialize, Serialize};
@@ -20,6 +21,15 @@ pub struct Camera {
     /// Camera centre in metres.
     #[schemars(with = "[f64; 3]")]
     pub center: Point3<f64>,
+    /// Radial lens distortion: a ray at normalised radius r (distance from the principal point
+    /// over the focal length) lands at r·(1 + k1·r²). Negative bends straight lines near the edges
+    /// outwards (barrel); zero is a perfect pinhole.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub k1: f64,
+}
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
 }
 
 /// Closer than this (metres along the optical axis) counts as behind the camera.
@@ -32,9 +42,35 @@ impl Camera {
         let right = forward.cross(&Vector3::z()).normalize();
         let down = forward.cross(&right);
         let rotation = Rotation3::from_matrix_unchecked(Matrix3::from_rows(&[right.transpose(), down.transpose(), forward.transpose()]));
-        Camera { focal, principal, rotation, center }
+        Camera { focal, principal, rotation, center, k1: 0.0 }
     }
 
+    /// Normalised image coordinates (before distortion) to pixels.
+    fn distort(&self, x: f64, y: f64) -> Point2<f64> {
+        let s = 1.0 + self.k1 * (x * x + y * y);
+        Point2::new(self.focal * x * s + self.principal.x, self.focal * y * s + self.principal.y)
+    }
+
+    /// Pixels to normalised image coordinates, undoing the distortion.
+    fn undistort(&self, px: Point2<f64>) -> (f64, f64) {
+        let (xd, yd) = ((px.x - self.principal.x) / self.focal, (px.y - self.principal.y) / self.focal);
+        if self.k1 == 0.0 {
+            return (xd, yd);
+        }
+        let (mut x, mut y) = (xd, yd);
+        for _ in 0..12 {
+            let s = 1.0 + self.k1 * (x * x + y * y);
+            let (nx, ny) = (xd / s, yd / s);
+            let done = (nx - x).abs() + (ny - y).abs() < 1e-10;
+            (x, y) = (nx, ny);
+            if done {
+                break;
+            }
+        }
+        (x, y)
+    }
+
+    /// The pinhole part only (no distortion).
     pub fn intrinsics(&self) -> Matrix3<f64> {
         Matrix3::new(self.focal, 0.0, self.principal.x, 0.0, self.focal, self.principal.y, 0.0, 0.0, 1.0)
     }
@@ -46,7 +82,7 @@ impl Camera {
     /// Image position of a world point, or `None` when it is behind the camera.
     pub fn project(&self, w: &Point3<f64>) -> Option<Point2<f64>> {
         let c = self.to_camera(w);
-        (c.z > NEAR).then(|| Point2::new(self.focal * c.x / c.z + self.principal.x, self.focal * c.y / c.z + self.principal.y))
+        (c.z > NEAR).then(|| self.distort(c.x / c.z, c.y / c.z))
     }
 
     /// Projects the part of segment `a`–`b` that lies in front of the camera.
@@ -64,7 +100,7 @@ impl Camera {
         Some((self.project(&a)?, self.project(&b)?))
     }
 
-    /// The 3×4 projection matrix `K R [I | -C]`.
+    /// The 3×4 projection matrix `K R [I | -C]` (the pinhole part: no distortion).
     pub fn projection_matrix(&self) -> Matrix3x4<f64> {
         let rt = self.rotation.matrix();
         let t = -(rt * self.center.coords);
@@ -74,7 +110,7 @@ impl Camera {
         self.intrinsics() * ext
     }
 
-    /// Homography from the grass (z = 0) to the image.
+    /// Homography from the grass (z = 0) to the image (the pinhole part: no distortion).
     pub fn ground_homography(&self) -> Homography {
         let p = self.projection_matrix();
         Homography(Matrix3::from_columns(&[p.column(0).into_owned(), p.column(1).into_owned(), p.column(3).into_owned()]))
@@ -82,7 +118,8 @@ impl Camera {
 
     /// Where the image point `px` meets the plane z = `height`, if the ray goes that way.
     pub fn unproject_to_height(&self, px: Point2<f64>, height: f64) -> Option<Point3<f64>> {
-        let d_cam = Vector3::new((px.x - self.principal.x) / self.focal, (px.y - self.principal.y) / self.focal, 1.0);
+        let (x, y) = self.undistort(px);
+        let d_cam = Vector3::new(x, y, 1.0);
         let d = self.rotation.inverse() * d_cam;
         if d.z.abs() < 1e-12 {
             return None;
@@ -145,7 +182,7 @@ impl Camera {
         let tvec = m.column(2) * (l1 * l2).sqrt();
         let rotation = Rotation3::from_matrix_unchecked(rot);
         let center = Point3::from(-(rotation.inverse() * tvec));
-        let cam = Camera { focal, principal, rotation, center };
+        let cam = Camera { focal, principal, rotation, center, k1: 0.0 };
         cam.center.coords.iter().all(|v| v.is_finite()).then_some(cam)
     }
 
@@ -180,6 +217,18 @@ mod tests {
         let est = Camera::from_ground_homography(&h, cam.principal, (1920.0, 1080.0)).unwrap();
         assert!((est.focal - cam.focal).abs() < 1e-6 * cam.focal, "{} vs {}", est.focal, cam.focal);
         assert!((est.center - cam.center).norm() < 1e-6, "{} vs {}", est.center, cam.center);
+    }
+
+    #[test]
+    fn distortion_round_trips_and_bends_the_edges() {
+        let cam = Camera { k1: -0.3, ..broadcast_camera() };
+        let w = Point3::new(-50.0, 20.0, 0.0);
+        let px = cam.project(&w).unwrap();
+        let back = cam.unproject_to_height(px, 0.0).unwrap();
+        assert!((back - w).norm() < 1e-6, "{back}");
+        // Barrel: a point off-centre is drawn nearer the centre than the pinhole puts it.
+        let pin = broadcast_camera().project(&w).unwrap();
+        assert!((px - Point2::new(960.0, 540.0)).norm() < (pin - Point2::new(960.0, 540.0)).norm());
     }
 
     #[test]

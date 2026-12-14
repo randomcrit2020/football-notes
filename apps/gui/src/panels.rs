@@ -234,6 +234,10 @@ pub fn describe_drawing(g: &Gui, a: &Annotation) -> String {
         Shape::Link(x) => format!("Link, {} players", x.points.len()),
         Shape::Spotlight(x) => format!("Spotlight, {} {}", x.holes.len(), if x.holes.len() == 1 { "player" } else { "players" }),
         Shape::Freehand(_) => "Freehand".into(),
+        Shape::Trail(x) => match x.line {
+            football_notes_core::annotation::LineKind::Dashed => "Route trail, dashed".into(),
+            _ => "Route trail".into(),
+        },
     }
 }
 
@@ -385,7 +389,7 @@ fn drawing_inspector(g: &Gui, a: &Annotation, k: &Kit) -> Vec<El> {
     // Style.
     let mut style = vec![field("f-color", "Colour", swatches(a.style.color, "color", |h| json!({"style": {"color": h}})))];
     let (lo, hi, step) = match (&a.shape, pitch) {
-        (Shape::Arrow(_), true) => (0.05, 1.0, 0.01),
+        (Shape::Arrow(_) | Shape::Trail(_), true) => (0.05, 1.0, 0.01),
         (_, true) => (0.04, 0.6, 0.01),
         (_, false) => (1.0, 24.0, 0.5),
     };
@@ -544,11 +548,13 @@ fn drawing_inspector(g: &Gui, a: &Annotation, k: &Kit) -> Vec<El> {
             }
             shape.push(field("f-text-color", "Text", swatches(a.style.text_color, "text-color", |h| json!({"style": {"text_color": h}}))));
         }
+        Shape::Trail(x) => shape.extend(crate::clip_view::trail_controls(g, x, k)),
         _ => {}
     }
     if !shape.is_empty() {
         out.push(section("s-shape", "Shape", shape));
     }
+    out.extend(crate::clip_view::follow_section(g, a, k));
 
     // Layer and order.
     let layer = match a.layer {
@@ -807,7 +813,19 @@ fn frame_inspector(g: &Gui, k: &Kit) -> Vec<El> {
     if !g.calibrated() {
         frame.push(small("Without the camera, drawings are flat on the screen.").wrap());
     }
-    let mut out = vec![section("s-frame", "Frame", frame), crate::match_view::match_section(g, k)];
+    let first = match &g.doc.clip {
+        // A clip found the camera and the players in every frame when it was made.
+        Some(c) => section(
+            "s-clip",
+            "Clip",
+            [
+                small(format!("{} frames, {:.1} s, from video frame {}. Space plays it; , and . step one frame.", c.len(), c.len() as f64 / c.fps, c.from)).wrap(),
+                small("Drawings stay on the grass as the camera moves. A ring, label or spotlight put on a player follows them, and arrow ends, link points and zone corners put on players follow those players. Select a drawing to paint a player's route behind them, or to move it to another player where the tracking swapped two.").wrap(),
+            ],
+        ),
+        None => section("s-frame", "Frame", frame),
+    };
+    let mut out = vec![first, crate::match_view::match_section(g, k)];
     if people > 0 {
         out.push(section("s-players", "Players", players_list(g)));
     }

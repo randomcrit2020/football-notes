@@ -93,12 +93,30 @@ pub fn open(g: &mut Gui, e: PointerEvent, tx: &mut Tx) {
         Target::Camera(_, fix) => g.camera_selected = *fix,
         Target::Empty => {}
     }
-    let menu = menu(g, &target);
-    tx.popup_menu(menu, e.window(), move |g: &mut Gui, picked, _| {
-        if let Some(id) = picked {
-            act(g, &target, p, id);
-        }
+    // On a point of a drawing in a clip: whether that point follows a player or stays put.
+    let pin = pin_under(g, &target, p, m.scale);
+    let menu = menu(g, &target, pin);
+    tx.popup_menu(menu, e.window(), move |g: &mut Gui, picked, _| match (picked, pin) {
+        (Some("pin-player"), Some((i, _))) => crate::clip_view::follow_pin(g, i, true),
+        (Some("pin-pitch"), Some((i, _))) => crate::clip_view::follow_pin(g, i, false),
+        (Some(id), _) => act(g, &target, p, id),
+        (None, _) => {}
     });
+}
+
+/// The point of the selected clip drawing under `p` that can follow a player on its own, and
+/// whether it does.
+pub fn pin_under(g: &Gui, target: &Target, p: Px, scale: f32) -> Option<(usize, bool)> {
+    let Target::Drawing(id) = target else { return None };
+    let a = g.doc.annotation(id)?;
+    if g.doc.clip.is_none() || a.space != Space::Pitch || !a.follow.is_empty() || a.pins().len() < 2 {
+        return None;
+    }
+    let reach = (GRAB / scale) as f64;
+    let (h, _) = edit::handles(a, &g.doc).into_iter().find(|(_, h)| ((h[0] - p[0]).powi(2) + (h[1] - p[1]).powi(2)).sqrt() <= reach)?;
+    let edit::Handle::Point(i) = h else { return None };
+    let i = edit::pin_of(a, i)?;
+    Some((i, a.follow_points.get(i).is_some_and(|s| !s.is_empty())))
 }
 
 /// The menu for several selected drawings.
@@ -181,7 +199,9 @@ fn item(id: &str, title: &str) -> PopupItem {
 }
 
 /// The menu for `target`.
-pub fn menu(g: &Gui, target: &Target) -> PopupMenu {
+/// The menu for `target`; on point `pin` of a clip drawing (and whether it follows a player),
+/// that point's choices first.
+pub fn menu(g: &Gui, target: &Target, pin: Option<(usize, bool)>) -> PopupMenu {
     let view = |m: PopupMenu| {
         m.item(item("fit", "Fit the picture (Ctrl+0)"))
             .item(item("actual", "Actual pixels (Ctrl+1)"))
@@ -191,6 +211,13 @@ pub fn menu(g: &Gui, target: &Target) -> PopupMenu {
         Target::Drawing(id) => {
             let Some(a) = g.doc.annotation(id) else { return view(PopupMenu::new()) };
             let mut m = PopupMenu::new();
+            if let Some((i, on)) = pin {
+                let name = edit::pin_name(a, i);
+                m = m
+                    .item(item("pin-player", &format!("{name}: follow the player here")).checked(on))
+                    .item(item("pin-pitch", &format!("{name}: stay on the pitch")).checked(!on))
+                    .separator();
+            }
             let attached = !edit::attached_labels(a, &g.doc).is_empty();
             match &a.shape {
                 Shape::Label(_) => m = m.item(item("rename", "Edit text…")),

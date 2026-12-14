@@ -30,7 +30,7 @@ pub enum Layer {
 }
 
 /// A drawing: common fields plus a `type` (arrow, ellipse, zone, link, distance, label,
-/// spotlight, freehand) with that type's own fields.
+/// spotlight, freehand, trail) with that type's own fields.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Annotation {
     /// Unique within the document; assigned on add when empty.
@@ -46,8 +46,152 @@ pub struct Annotation {
     pub hidden: bool,
     #[serde(default)]
     pub style: Style,
+    /// In a clip: the tracked players the drawing moves with, each from a clip frame on (the
+    /// first span also covers the frames before it). Empty: it stays put.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub follow: Vec<FollowSpan>,
+    /// In a clip, for a drawing with several points (arrow ends, link points, zone corners,
+    /// distance ends, spotlight holes; see [`Annotation::pins`]): the players each point follows,
+    /// as `follow` spans per point in that order (an empty list keeps that point where it is). A
+    /// pass between two players or a zone between three stays on them as they move.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub follow_points: Vec<Vec<FollowSpan>>,
     #[serde(flatten)]
     pub shape: Shape,
+}
+
+/// From clip frame `from` on, the drawing moves with track `track` (see the clip's tracks).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FollowSpan {
+    pub from: usize,
+    pub track: u32,
+}
+
+/// The track a drawing following `spans` moves with at clip frame `frame`.
+pub fn track_at(spans: &[FollowSpan], frame: usize) -> Option<u32> {
+    spans.iter().rev().find(|s| s.from <= frame).or(spans.first()).map(|s| s.track)
+}
+
+impl Annotation {
+    /// Moves every point of the drawing by `d` (in its own space: metres or pixels). A label's
+    /// offset stays (it is relative to the target); a trail's route is rebuilt by the clip.
+    pub fn translate(&mut self, d: P2) {
+        let mv = |p: &mut P2| {
+            p[0] += d[0];
+            p[1] += d[1];
+        };
+        match &mut self.shape {
+            Shape::Arrow(x) => {
+                mv(&mut x.start);
+                mv(&mut x.end);
+                x.controls.iter_mut().for_each(mv);
+            }
+            Shape::Ellipse(x) => mv(&mut x.center),
+            Shape::Zone(x) => x.points.iter_mut().for_each(mv),
+            Shape::Link(x) => x.points.iter_mut().for_each(mv),
+            Shape::Distance(x) => {
+                mv(&mut x.from);
+                mv(&mut x.to);
+            }
+            Shape::Label(x) => mv(&mut x.target),
+            Shape::Spotlight(x) => {
+                for h in &mut x.holes {
+                    match h {
+                        Hole::Circle { center, .. } => mv(center),
+                        Hole::Polygon { points } => points.iter_mut().for_each(mv),
+                    }
+                }
+            }
+            Shape::Freehand(x) => x.points.iter_mut().for_each(mv),
+            Shape::Trail(_) => {}
+        }
+    }
+
+    /// The points of the drawing that can each follow a player, in order: an arrow's start and
+    /// end, a ring's centre, a zone's corners (a rectangle's or ellipse's two), a link's points,
+    /// a distance's ends, a label's target, each spotlight hole (a polygon hole by its middle).
+    /// A freehand stroke and a trail have none (a stroke moves only as a whole).
+    pub fn pins(&self) -> Vec<P2> {
+        match &self.shape {
+            Shape::Arrow(x) => vec![x.start, x.end],
+            Shape::Ellipse(x) => vec![x.center],
+            Shape::Zone(x) => x.points.clone(),
+            Shape::Link(x) => x.points.clone(),
+            Shape::Distance(x) => vec![x.from, x.to],
+            Shape::Label(x) => vec![x.target],
+            Shape::Spotlight(x) => x
+                .holes
+                .iter()
+                .map(|h| match h {
+                    Hole::Circle { center, .. } => *center,
+                    Hole::Polygon { points } => {
+                        let n = points.len().max(1) as f64;
+                        let s = points.iter().fold([0.0, 0.0], |s, p| [s[0] + p[0], s[1] + p[1]]);
+                        [s[0] / n, s[1] / n]
+                    }
+                })
+                .collect(),
+            Shape::Freehand(_) | Shape::Trail(_) => Vec::new(),
+        }
+    }
+
+    /// Moves each of [`pins`](Annotation::pins) by its own step (missing steps are zero). An
+    /// arrow's bend points move with the ends, by how near each is to them; a polygon hole moves
+    /// whole.
+    pub fn move_pins(&mut self, d: &[P2]) {
+        let at = |i: usize| d.get(i).copied().unwrap_or([0.0, 0.0]);
+        let mv = |p: &mut P2, s: P2| {
+            p[0] += s[0];
+            p[1] += s[1];
+        };
+        match &mut self.shape {
+            Shape::Arrow(x) => {
+                let (a, b) = (at(0), at(1));
+                let n = x.controls.len();
+                for (i, c) in x.controls.iter_mut().enumerate() {
+                    let t = (i + 1) as f64 / (n + 1) as f64;
+                    mv(c, [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+                }
+                mv(&mut x.start, a);
+                mv(&mut x.end, b);
+            }
+            Shape::Ellipse(x) => mv(&mut x.center, at(0)),
+            Shape::Zone(Zone { points, .. }) | Shape::Link(Link { points, .. }) => points.iter_mut().enumerate().for_each(|(i, p)| mv(p, at(i))),
+            Shape::Distance(x) => {
+                mv(&mut x.from, at(0));
+                mv(&mut x.to, at(1));
+            }
+            Shape::Label(x) => mv(&mut x.target, at(0)),
+            Shape::Spotlight(x) => {
+                for (i, h) in x.holes.iter_mut().enumerate() {
+                    match h {
+                        Hole::Circle { center, .. } => mv(center, at(i)),
+                        Hole::Polygon { points } => points.iter_mut().for_each(|p| mv(p, at(i))),
+                    }
+                }
+            }
+            Shape::Freehand(_) | Shape::Trail(_) => {}
+        }
+    }
+
+    /// The point a following drawing is pinned to: a label's target, a ring's centre, a
+    /// spotlight's first hole, otherwise the first point.
+    pub fn anchor(&self) -> Option<P2> {
+        match &self.shape {
+            Shape::Arrow(x) => Some(x.start),
+            Shape::Ellipse(x) => Some(x.center),
+            Shape::Zone(x) => x.points.first().copied(),
+            Shape::Link(x) => x.points.first().copied(),
+            Shape::Distance(x) => Some(x.from),
+            Shape::Label(x) => Some(x.target),
+            Shape::Spotlight(x) => x.holes.first().map(|h| match h {
+                Hole::Circle { center, .. } => *center,
+                Hole::Polygon { points } => points.first().copied().unwrap_or_default(),
+            }),
+            Shape::Freehand(x) => x.points.first().copied(),
+            Shape::Trail(x) => x.points.last().copied(),
+        }
+    }
 }
 
 fn is_false(b: &bool) -> bool {
@@ -65,6 +209,7 @@ pub enum Shape {
     Label(Label),
     Spotlight(Spotlight),
     Freehand(Freehand),
+    Trail(Trail),
 }
 
 impl Shape {
@@ -78,6 +223,7 @@ impl Shape {
             Shape::Label(_) => "label",
             Shape::Spotlight(_) => "spotlight",
             Shape::Freehand(_) => "freehand",
+            Shape::Trail(_) => "trail",
         }
     }
 }
@@ -347,6 +493,38 @@ fn default_feather() -> f64 {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Freehand {
     pub points: Vec<P2>,
+}
+
+/// Clips only: the route of the player the drawing follows, painted on the grass behind them
+/// as they run. It starts at clip frame `from` and grows with the frame shown.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Trail {
+    /// The clip frame the route starts at.
+    #[serde(default)]
+    pub from: usize,
+    /// The route stops growing at this clip frame (none: it grows until the clip ends).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<usize>,
+    /// Only the last this many seconds of the route show (0: all of it).
+    #[serde(default)]
+    pub tail: f64,
+    /// Solid or dashed (wavy draws solid).
+    #[serde(default)]
+    pub line: LineKind,
+    /// Fraction of the route's length over which its old end fades in.
+    #[serde(default = "default_trail_fade")]
+    pub fade: f64,
+    /// An arrowhead at the player's end.
+    #[serde(default)]
+    pub head: bool,
+    /// The route for the frame shown (metres). The clip keeps it up to date; leave it empty when
+    /// adding one.
+    #[serde(default)]
+    pub points: Vec<P2>,
+}
+
+fn default_trail_fade() -> f64 {
+    0.35
 }
 
 #[cfg(test)]

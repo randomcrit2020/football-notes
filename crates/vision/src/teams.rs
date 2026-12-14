@@ -249,7 +249,7 @@ fn cluster(detections: &mut [Detection], shirts: &[Option<[f32; 3]>], teams: &[T
         groups[best.0].extend(merged);
     }
     groups.sort_by_key(|g| std::cmp::Reverse(g.len()));
-    let team_groups: Vec<&Vec<usize>> = groups.iter().take(2).filter(|g| g.len() >= 2).collect();
+    let mut team_groups: Vec<&Vec<usize>> = groups.iter().take(2).filter(|g| g.len() >= 2).collect();
     let mut centres: Vec<[f32; 3]> = team_groups.iter().map(|g| median_lab(&g.iter().map(|&i| pts[i]).collect::<Vec<_>>())).collect();
     // Which team id each group gets: the one most of its locked members carry, else in order.
     let mut names: Vec<String> = Vec::new();
@@ -268,9 +268,26 @@ fn cluster(detections: &mut [Detection], shirts: &[Option<[f32; 3]>], teams: &[T
         let pick = votes.into_iter().map(|v| v.0).find(|t| ids.contains(t) && !names.contains(t));
         names.push(pick.unwrap_or_else(|| ids.iter().find(|t| !names.contains(t)).cloned().unwrap_or_default()));
     }
+    // No hand-fixed players to go by: keep the teams already known (from earlier frames, or an
+    // earlier run) on the kits nearest theirs. Naming by group size would swap the teams whenever
+    // the other one has more players in view.
+    let any_locked = team_groups.iter().any(|g| g.iter().any(|&k| detections[idx[k]].locked));
+    let kits: Vec<[f32; 3]> = teams.iter().filter_map(|t| t.kit.first().map(|c| color_lab(*c))).collect();
+    if !any_locked && ids.len() == 2 && kits.len() == 2 && teams.len() == 2 {
+        match centres.len() {
+            2 => {
+                let straight = delta_e2000(centres[0], kits[0]) + delta_e2000(centres[1], kits[1]);
+                let crossed = delta_e2000(centres[0], kits[1]) + delta_e2000(centres[1], kits[0]);
+                names = if straight <= crossed { vec![ids[0].clone(), ids[1].clone()] } else { vec![ids[1].clone(), ids[0].clone()] };
+            }
+            1 => names = vec![ids[(delta_e2000(centres[0], kits[1]) < delta_e2000(centres[0], kits[0])) as usize].clone()],
+            _ => {}
+        }
+    }
     if names.len() == 2 && ids.iter().position(|t| *t == names[0]) > ids.iter().position(|t| *t == names[1]) {
         names.swap(0, 1);
         centres.swap(0, 1);
+        team_groups.swap(0, 1);
     }
     let group_of = |k: usize| team_groups.iter().position(|g| g.contains(&k));
     for (k, &i) in idx.iter().enumerate() {
@@ -347,6 +364,19 @@ mod tests {
             });
         }
         (img, dets)
+    }
+
+    #[test]
+    fn known_teams_keep_their_names_when_the_other_team_has_more_players_in_view() {
+        let (img, mut dets) = scene(&[NAVY, NAVY, YELLOW, YELLOW, YELLOW]);
+        let teams = assign(&img, &mut dets, &[], &Options::default());
+        let yellow_team = dets[2].team.clone().unwrap();
+        // Next frame: more navy shirts than yellow now.
+        let (img, mut dets) = scene(&[YELLOW, NAVY, NAVY, YELLOW, NAVY]);
+        assign(&img, &mut dets, &teams, &Options::default());
+        assert_eq!(dets[0].team.as_ref(), Some(&yellow_team));
+        assert_eq!(dets[3].team.as_ref(), Some(&yellow_team));
+        assert!(dets[1].team.as_ref() != Some(&yellow_team));
     }
 
     const SKY: [u8; 3] = [108, 171, 221];

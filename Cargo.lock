@@ -1229,6 +1229,7 @@ dependencies = [
  "clap",
  "football-notes-api",
  "football-notes-core",
+ "football-notes-media",
  "football-notes-render",
  "football-notes-vision",
  "image",

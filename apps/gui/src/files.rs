@@ -56,6 +56,10 @@ pub fn open(g: &mut Gui, p: &Path) {
     } else if p.to_string_lossy().ends_with(".fnotes.json") {
         g.mode = Mode::Editor;
         g.exec("open_project", json!({"path": p}), None);
+    } else if p.to_string_lossy().ends_with(".clip.json") {
+        g.mode = Mode::Editor;
+        g.video = None;
+        g.exec("open_clip", json!({"data": p}), None);
     } else if VIDEOS.contains(&ext(&p).as_str()) {
         open_video(g, p);
     } else if IMAGES.contains(&ext(&p).as_str()) {

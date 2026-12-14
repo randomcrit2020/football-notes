@@ -11,12 +11,12 @@ use football_notes_core::homography::Homography;
 use football_notes_core::lm;
 use football_notes_core::pitch;
 use nalgebra::{DVector, Point2, Point3, Rotation3, Vector2, Vector3};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::pnlcalib::{Detections, Line};
 
 /// Weight of line residuals against point residuals in the line refinement (PnLCalib's alpha).
-const LINE_WEIGHT: f64 = 0.7;
+pub(crate) const LINE_WEIGHT: f64 = 0.7;
 const RANSAC_THRESHOLDS: [f64; 6] = [0.0, 5.0, 10.0, 15.0, 25.0, 50.0];
 
 #[derive(Clone, Copy, Debug)]
@@ -35,7 +35,7 @@ impl Default for Options {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Calibration {
     pub camera: Camera,
     /// RMS keypoint reprojection error in source pixels.
@@ -66,7 +66,7 @@ impl std::fmt::Display for Failure {
 }
 
 /// A pitch point (canonical metres) seen at an image position (source pixels).
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Correspondence {
     pub world: Point3<f64>,
     pub image: Point2<f64>,
@@ -80,12 +80,12 @@ struct Corr {
 
 /// Calibrates from PnLCalib detections (keypoints and lines).
 pub fn calibrate(det: &Detections, image_size: (u32, u32), opts: Options) -> Result<Calibration, Failure> {
-    let points: Vec<Correspondence> = det
-        .keypoints
-        .iter()
-        .filter_map(|k| pitch::keypoint(k.id).map(|world| Correspondence { world, image: k.pos }))
-        .collect();
-    calibrate_points(&points, &det.lines, image_size, opts)
+    calibrate_points(&correspondences(det), &det.lines, image_size, opts)
+}
+
+/// The detected keypoints with their places on the pitch.
+pub fn correspondences(det: &Detections) -> Vec<Correspondence> {
+    det.keypoints.iter().filter_map(|k| pitch::keypoint(k.id).map(|world| Correspondence { world, image: k.pos })).collect()
 }
 
 /// Calibrates from any keypoint model's correspondences, plus optional PnLCalib lines.
@@ -189,7 +189,7 @@ pub fn calibrate_points(points: &[Correspondence], lines: &[Line], image_size: (
 }
 
 /// A broadcast main camera: sensible zoom, above the grass, not inside the pitch.
-fn plausible(cam: &Camera, image_width: f64) -> bool {
+pub(crate) fn plausible(cam: &Camera, image_width: f64) -> bool {
     let c = cam.center;
     let focal_ok = cam.focal > 0.5 * image_width && cam.focal < 30.0 * image_width;
     let height_ok = c.z > 2.0 && c.z < 120.0;
@@ -202,12 +202,14 @@ fn pack(cam: &Camera) -> DVector<f64> {
     DVector::from_vec(vec![cam.focal, r.x, r.y, r.z, cam.center.x, cam.center.y, cam.center.z])
 }
 
-fn unpack(x: &DVector<f64>, principal: Vector2<f64>) -> Camera {
+/// Focal length, rotation and position from `x`; principal point and distortion from `like`.
+fn unpack(x: &DVector<f64>, like: &Camera) -> Camera {
     Camera {
         focal: x[0],
-        principal,
+        principal: like.principal,
         rotation: Rotation3::from_scaled_axis(Vector3::new(x[1], x[2], x[3])),
         center: Point3::new(x[4], x[5], x[6]),
+        k1: like.k1,
     }
 }
 
@@ -227,33 +229,32 @@ fn point_residuals(cam: &Camera, world: &[Point3<f64>], image: &[Point2<f64>], o
 }
 
 fn refine_points(init: &Camera, world: &[Point3<f64>], image: &[Point2<f64>]) -> Camera {
-    let principal = init.principal;
     let f = |x: &DVector<f64>| {
-        let cam = unpack(x, principal);
+        let cam = unpack(x, init);
         let mut r = Vec::with_capacity(2 * world.len());
         point_residuals(&cam, world, image, &mut r, 1.0);
         DVector::from_vec(r)
     };
     let sol = lm::minimize(f, pack(init), lm::Options::default());
-    let cam = unpack(&sol.x, principal);
+    let cam = unpack(&sol.x, init);
     if cam.rms_error(world, image) <= init.rms_error(world, image) { cam } else { *init }
 }
 
 /// A detected line with its world segment.
-struct LineObs {
-    a: Point2<f64>,
-    b: Point2<f64>,
-    world: (Point3<f64>, Point3<f64>),
+pub(crate) struct LineObs {
+    pub a: Point2<f64>,
+    pub b: Point2<f64>,
+    pub world: (Point3<f64>, Point3<f64>),
 }
 
 /// Signed distance from `p` to the infinite line through `l1`–`l2`.
-fn line_distance(l1: Point2<f64>, l2: Point2<f64>, p: Point2<f64>) -> f64 {
+pub(crate) fn line_distance(l1: Point2<f64>, l2: Point2<f64>, p: Point2<f64>) -> f64 {
     let d = l2 - l1;
     let n = d.norm();
     if n < 1e-9 { 0.0 } else { d.perp(&(p - l1)) / n }
 }
 
-fn line_consensus(cam: &Camera, lines: &[Line], threshold: f64) -> Vec<LineObs> {
+pub(crate) fn line_consensus(cam: &Camera, lines: &[Line], threshold: f64) -> Vec<LineObs> {
     lines
         .iter()
         .filter_map(|l| {
@@ -266,9 +267,8 @@ fn line_consensus(cam: &Camera, lines: &[Line], threshold: f64) -> Vec<LineObs> 
 }
 
 fn refine_with_lines(init: &Camera, world: &[Point3<f64>], image: &[Point2<f64>], lines: &[LineObs]) -> Camera {
-    let principal = init.principal;
     let f = |x: &DVector<f64>| {
-        let cam = unpack(x, principal);
+        let cam = unpack(x, init);
         let mut r = Vec::with_capacity(2 * (world.len() + lines.len()));
         point_residuals(&cam, world, image, &mut r, 1.0 - LINE_WEIGHT);
         for l in lines {
@@ -286,7 +286,7 @@ fn refine_with_lines(init: &Camera, world: &[Point3<f64>], image: &[Point2<f64>]
         DVector::from_vec(r)
     };
     let sol = lm::minimize(f, pack(init), lm::Options::default());
-    unpack(&sol.x, principal)
+    unpack(&sol.x, init)
 }
 
 /// A keypoint further than this from where the camera puts it (1080p pixels) was left out of
@@ -321,23 +321,31 @@ pub fn to_document(det: &Detections, cal: &Calibration, image_size: (u32, u32), 
 }
 
 /// Distance from `p` to a marking as the camera sees it: to the infinite line for a straight
-/// marking, to the nearest segment for a curve. `None` when it is behind the camera.
+/// marking through a pinhole camera, otherwise to the nearest piece of the marking (cut into
+/// pieces of at most 3 m, so a line that lens distortion bends is followed). Signed by the side
+/// of the marking `p` is on. `None` when it is behind the camera.
 pub fn marking_distance(cam: &Camera, marking: &[Point3<f64>], p: Point2<f64>) -> Option<f64> {
-    if marking.len() == 2 {
+    if marking.len() == 2 && cam.k1 == 0.0 {
         let (a, b) = cam.project_segment(&marking[0], &marking[1])?;
         return Some(line_distance(a, b, p));
     }
-    marking
-        .windows(2)
-        .filter_map(|w| cam.project_segment(&w[0], &w[1]))
-        .map(|(a, b)| {
+    let mut best: Option<f64> = None;
+    for w in marking.windows(2) {
+        let pieces = ((w[1] - w[0]).norm() / 3.0).ceil().max(1.0) as usize;
+        for i in 0..pieces {
+            let a3 = w[0] + (w[1] - w[0]) * (i as f64 / pieces as f64);
+            let b3 = w[0] + (w[1] - w[0]) * ((i + 1) as f64 / pieces as f64);
+            let Some((a, b)) = cam.project_segment(&a3, &b3) else { continue };
             let d = b - a;
             let t = if d.norm_squared() < 1e-12 { 0.0 } else { ((p - a).dot(&d) / d.norm_squared()).clamp(0.0, 1.0) };
-            (a + d * t - p).norm()
-        })
-        .min_by(|x, y| x.total_cmp(y))
+            let dist = (a + d * t - p).norm();
+            if best.is_none_or(|x| dist < x.abs()) {
+                best = Some(if d.perp(&(p - a)) < 0.0 { -dist } else { dist });
+            }
+        }
+    }
+    best
 }
-
 /// The camera after hand fixes, refined from `init` (the camera in use) so a small move makes a
 /// small change: used keypoints and lines as found, points and lines moved by hand and markings
 /// dragged onto the picture (pins) counting several times as much. `None` when the result is
@@ -368,9 +376,8 @@ pub fn refit(init: &Camera, cal: &football_notes_core::document::Calibration, im
     if world.is_empty() && lines.is_empty() {
         return None;
     }
-    let principal = init.principal;
     let f = |x: &DVector<f64>| {
-        let cam = unpack(x, principal);
+        let cam = unpack(x, init);
         let mut r = Vec::with_capacity(2 * world.len() + lines.len());
         for ((wp, ip), w) in world.iter().zip(&image).zip(&weight) {
             match cam.project(wp) {
@@ -390,7 +397,7 @@ pub fn refit(init: &Camera, cal: &football_notes_core::document::Calibration, im
         DVector::from_vec(r)
     };
     let sol = lm::minimize(f, pack(init), lm::Options::default());
-    let cam = unpack(&sol.x, principal);
+    let cam = unpack(&sol.x, init);
     if !plausible(&cam, image_size.0 as f64) || !cam.focal.is_finite() {
         return None;
     }
@@ -415,6 +422,7 @@ mod tests {
             principal: Vector2::new(960.0, 540.0),
             rotation: Rotation3::from_matrix_unchecked(Matrix3::from_rows(&[right.transpose(), down.transpose(), fwd.transpose()])),
             center,
+            k1: 0.0,
         }
     }
 

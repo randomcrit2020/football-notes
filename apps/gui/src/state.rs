@@ -51,6 +51,8 @@ pub enum Done {
     Thumbnails(Vec<(String, RgbaImage)>),
     /// From the video thread: frame index, width, height and RGBA bytes.
     VideoFrame { seq: u64, frame: Result<(u64, u32, u32, crate::scrub::Frame), String>, starts: u32 },
+    /// From a clip thread (finding a shot, making a clip, exporting one).
+    Clip(crate::clip_view::Event),
 }
 
 /// The worker thread (or, in tests, the same thread).
@@ -343,6 +345,15 @@ pub struct Gui {
     pub show_ids: bool,
     /// The label inspector shows a field for a font name typed in.
     pub font_custom: Option<CustomFont>,
+    /// A clip playing.
+    pub clip_play: Option<crate::clip_view::Playing>,
+    /// A `clip_frame` call is on its way, and the frame to show once it is done.
+    pub clip_pending: bool,
+    pub clip_want: Option<usize>,
+    /// The video view: the clip being chosen.
+    pub clip_pick: Option<crate::clip_view::Pick>,
+    /// Making or exporting a clip, in the background.
+    pub clip_job: Option<crate::clip_view::Job>,
 }
 
 impl Gui {
@@ -400,6 +411,11 @@ impl Gui {
             hover_player: None,
             show_ids: false,
             hover_from_list: false,
+            clip_play: None,
+            clip_pending: false,
+            clip_want: None,
+            clip_pick: None,
+            clip_job: None,
         };
         g.worker.submit(Job::Refresh);
         g.drain();
@@ -461,6 +477,9 @@ impl Gui {
                     if let Some(i) = self.busy.iter().position(|b| *b == name) {
                         self.busy.remove(i);
                     }
+                    if name == "clip_frame" {
+                        crate::clip_view::frame_done(self);
+                    }
                     match result {
                         Ok(v) => {
                             self.error = None;
@@ -501,6 +520,7 @@ impl Gui {
                         }
                     }
                 }
+                Done::Clip(e) => crate::clip_view::on_event(self, e),
             }
         }
     }

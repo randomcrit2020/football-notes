@@ -148,6 +148,42 @@ pub struct Document {
     /// `({shirtNumber}) {matchName}`, when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label_template: Option<String>,
+    /// Set when the project is a clip: a stretch of the video in `media`, drawn on frame by frame.
+    /// The calibration, detections and drawings are then those of the frame shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip: Option<Clip>,
+}
+
+/// A stretch of a video, one camera shot, drawn on frame by frame. What the models found in each
+/// frame (cameras, players and their tracks) is kept in the `data` file next to the project.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Clip {
+    /// The clip's data file (`*.clip.json`), relative to the project's folder when relative.
+    pub data: String,
+    /// First and last video frame of the clip (both included).
+    pub from: u64,
+    pub to: u64,
+    /// Frames per second.
+    pub fps: f64,
+    /// The frame shown, counted from `from`.
+    #[serde(default)]
+    pub frame: usize,
+}
+
+impl Clip {
+    /// Frames in the clip.
+    pub fn len(&self) -> usize {
+        (self.to.saturating_sub(self.from) + 1) as usize
+    }
+
+    pub fn is_empty(&self) -> bool {
+        false
+    }
+
+    /// Seconds into the video of clip frame `i`.
+    pub fn time(&self, i: usize) -> f64 {
+        (self.from + i as u64) as f64 / self.fps
+    }
 }
 
 fn default_theme() -> String {
@@ -168,7 +204,16 @@ impl Default for Document {
             occlusion: Occlusion::default(),
             fixture: None,
             label_template: None,
+            clip: None,
         }
+    }
+}
+
+fn resolve(path: &str, project_file: Option<&Path>) -> std::path::PathBuf {
+    let p = Path::new(path);
+    match project_file.and_then(Path::parent) {
+        Some(dir) if p.is_relative() => dir.join(p),
+        _ => p.to_path_buf(),
     }
 }
 
@@ -200,12 +245,12 @@ impl Document {
 
     /// The media path, resolved against the project file's folder when relative.
     pub fn media_path(&self, project_file: Option<&Path>) -> Option<std::path::PathBuf> {
-        let m = self.media.as_ref()?;
-        let p = Path::new(&m.path);
-        Some(match project_file.and_then(Path::parent) {
-            Some(dir) if p.is_relative() => dir.join(p),
-            _ => p.to_path_buf(),
-        })
+        Some(resolve(&self.media.as_ref()?.path, project_file))
+    }
+
+    /// The clip's data file, resolved against the project file's folder when relative.
+    pub fn clip_data_path(&self, project_file: Option<&Path>) -> Option<std::path::PathBuf> {
+        Some(resolve(&self.clip.as_ref()?.data, project_file))
     }
 
     pub fn detection(&self, id: &str) -> Option<&Detection> {

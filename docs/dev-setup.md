@@ -293,6 +293,63 @@ watch; its changes show up straight away. `--models` and `--device` work as in t
   click a picture in the strip below (or "Draw on this picture" in the gallery) to draw on it,
   and "Back to video" at the start of the strip returns to the video where you left it.
   Without a gallery the frame is saved next to the video and opened for drawing.
+- **Clips:** "Make clip…" under the video picks the camera shot around the moment shown (from
+  the hard cut before it to the one after, at most 10 s either side; Start here / End here move
+  its ends) and makes it in the background: about a quarter of a second a frame on a GPU, with
+  its progress and a Stop button. The clip then opens as a project with a timeline under the
+  picture: Play (Space), −1 / +1 (`,` `.`, `<` `>` ten frames), Home / End, and the slider. A
+  drawing on the pitch is in metres, so one on empty grass stays on that spot while the camera
+  pans and zooms. A ring, label or spotlight put on a player follows them through the clip, and
+  every drawing with several points (an arrow's ends, a link's points, a zone's corners, a
+  distance's ends, each spotlight hole) keeps each point that is on a player on that player: a
+  pass stays between passer and receiver, a zone between three players stretches with them, and
+  points on empty grass stay put. Each point is one or the other, and you can see which: with
+  the drawing selected, a point on a player has a round handle with a ring, a point on the pitch
+  a square one. To change one, pick Player or Pitch for it under Follow in the inspector (Corner
+  1, Start, End…), or right-click the point ("follow the player here" / "stay on the pitch");
+  Player moves the point onto the player nearest it. Dragging a point onto a player attaches it
+  as well, and dragging it away from everyone leaves it on the pitch. A ring or label has one
+  "Moves with: Player / Pitch" switch. "Move as a whole with one player" keeps a drawing's shape
+  and moves it with one player; "Point by point instead" goes back. A freehand stroke follows
+  only as a whole. The inspector says
+  whom a drawing follows, "Paint their route" adds a route trail on the grass behind them from
+  the frame shown (solid or dashed, the whole route or its last 2 or 4 seconds, fading at the
+  old end, an arrowhead at the player, start and stop frames), and where the tracking swapped
+  two players, dragging the drawing onto the right one (or "Follow the player here from now
+  on") makes it follow them from that frame on; their trail changes with it. "Export video…"
+  writes `<project>.mp4` with every drawing, frame by frame. Moving through the clip is not an
+  unsaved change, and undo keeps the frame shown.
+
+How a clip is made (`api::clip`): the pitch model and the players model look at every frame
+(`detect`). Then `solve` (`vision::shot`) gives the whole shot one camera position, one lens
+distortion value and a direction and zoom per frame: each frame is fitted from its neighbours,
+frames that disagree with the frames around them are dropped and filled in, the result is
+smoothed, and the camera is pulled onto the painted lines found in the picture (twice, the
+second time with the lens bend known, so lines near the edges hold still). On the Arsenal v Real
+Madrid test shot (730 frames, 720p) the lines sit 2.8 px (1080p) from where the camera draws
+them, and frame-to-frame jitter at the picture centre drops from 8.4 px (each frame alone) to
+0.03 px. Then `vision::track` follows the players on the pitch in metres: constant-velocity
+prediction, a gate that grows while someone is hidden, a wider same-team second chance (feet
+jump when two players overlap), and broken tracks joined afterwards when one ends near where
+another starts. On the test shot: 26 tracks, 14 through the whole shot. The result is the clip's
+data file (`<video>-<from>-<to>.clip.json`, next to the video): every frame's camera and people
+(a followed player is detection `t<track>` in every frame) and the tracks. The project keeps the
+frame shown; drawings that follow someone carry `follow` (track spans, so a fix from one frame on
+is a new span), and drawings with several points carry `follow_points` (spans for each point,
+in the order of `Annotation::pins`); they are moved with the players as the frame changes.
+
+API: `find_shot`, `make_clip` (slow: runs the models), `open_clip`, `clip_frame`, `clip_info`,
+`follow_player` (`point: i` for one point, with `stop` to leave it on the pitch), `export_clip`; a route is `add_annotation` with `{"type": "trail", "follow":
+[{"from": 0, "track": 7}], "from": <frame>}`. From the command line,
+
+```powershell
+.\target\release\football-notes.exe track match.mkv --from 75994 --to 76723 --out out\shot --follow 541,615 --label "Arsenal #41"
+```
+
+makes the same clip data in `out\shot`, a debug video with the pitch lines and every player's
+track id (to check the camera and the ids), and with `--follow`, a clip project where a ring, a
+label and a route follow the player nearest that pixel, exported as a video. `analysis.json`
+there keeps what the models found, so a second run with other settings takes a minute.
 
 How video stays quick: one `ffmpeg` process stays open per video and streams raw frames
 (`media::FrameReader`), so a step forward costs about 3.5 ms instead of the ~200 ms it takes to

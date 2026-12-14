@@ -26,7 +26,10 @@ drawings; all rights stay with their owners.</sub>
 - **Exports** PNG and JPEG, galleries for an article (captions, alt text, a contact sheet), and
   layered web pages where labels stay real text.
 - **Works from video:** scrub a full match frame by frame and take moments straight into a
-  gallery.
+  gallery, or make a clip of a camera shot: every drawing stays on the grass as the camera moves, and
+  rings, arrows, links and zone corners put on players follow them as it plays (each point set
+  to follow a player or stay on the pitch),
+  their route is painted on the grass behind them, and the clip exports as an MP4.
 - **Has an API:** every command is available over MCP and HTTP, so an agent can draw in the
   window while you watch.
 

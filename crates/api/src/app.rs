@@ -2,6 +2,7 @@
 //! Every front end (MCP, HTTP, CLI, and later the GUI) calls [`App::call`].
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 use football_notes_core::annotation::{Annotation, Label, LabelFrame, Layer, P2, Shape, Space};
@@ -21,6 +22,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::catalog::{self, Source};
+use crate::clip::{self, ClipData};
 use crate::gallery::GalleryState;
 use crate::players::{keep_manual_fixes, summary};
 
@@ -182,6 +184,89 @@ pub enum AppCommand {
     /// The Google Fonts families downloaded so far, the cache folder, and families that could
     /// not be found.
     ListFonts,
+    /// The camera shot of a video around frame `frame`: its first and last frame, between the
+    /// hard cuts at most `before` and `after` seconds away (default 10). Use them for
+    /// `make_clip`.
+    FindShot {
+        video: String,
+        frame: u64,
+        #[serde(default = "ten")]
+        before: f64,
+        #[serde(default = "ten")]
+        after: f64,
+    },
+    /// Makes a clip of video frames `from`–`to` (both included; one camera shot, see
+    /// `find_shot`) and opens it as a new project. Slow: the models look at every frame (about
+    /// 0.2 s a frame on a GPU), then the camera of every frame is worked out for the shot as a
+    /// whole and the players are followed through it. Writes the clip's data next to the video
+    /// (`<video>-<from>-<to>.clip.json`); the project is written by `save_project`. In a clip,
+    /// rings, labels and spotlights put on a player follow them, `clip_frame` moves through it
+    /// and `export_clip` writes the video.
+    MakeClip {
+        video: String,
+        from: u64,
+        to: u64,
+        /// Project file; default next to the clip's data.
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        discard_changes: bool,
+    },
+    /// Opens a clip from its data file (`*.clip.json`, written by `make_clip`) as a new project.
+    OpenClip {
+        data: String,
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        discard_changes: bool,
+    },
+    /// Shows clip frame `frame` (0 is the clip's first): its camera and players; the drawings
+    /// that follow a player move with them and route trails grow. Not an undo step.
+    ClipFrame { frame: usize },
+    /// The clip: its frames, the frame shown, every player followed through it (track id, team,
+    /// frames, where they are now: pitch metres, pixels and detection id) and which drawings
+    /// follow whom.
+    ClipInfo,
+    /// Makes drawing `id` follow a player through the clip: track `track`, or the player nearest
+    /// the drawing in the frame shown. (A drawing with several points put between players follows
+    /// each of them point by point by itself, `follow_points`; this makes it move as a whole,
+    /// `points` goes back to point by point, and `stop` stops both.) `from_here` changes who it follows only from the frame
+    /// shown on (when two players' tracks swapped); `stop` makes it stay put. A route trail is a
+    /// drawing too: add_annotation {"type": "trail", "follow": [{"from": 0, "track": 7}],
+    /// "from": <first frame>}. Undoable.
+    FollowPlayer {
+        id: String,
+        #[serde(default)]
+        track: Option<u32>,
+        #[serde(default)]
+        from_here: bool,
+        #[serde(default)]
+        stop: bool,
+        /// Each point of the drawing (arrow ends, zone corners, link points…) follows the player
+        /// it is on in the frame shown, instead of the whole drawing following one.
+        #[serde(default)]
+        points: bool,
+        /// Only this point of the drawing (its index in clip_info's `follow_points`: arrow start
+        /// and end, zone corners, link points, distance ends, spotlight holes): it moves onto
+        /// the player (`track`, or the one nearest it) and follows them, or with `stop` stays on
+        /// its spot of the pitch.
+        #[serde(default)]
+        point: Option<usize>,
+    },
+    /// Writes the clip, frames `from`–`to` (default all), with every drawing as an H.264 MP4.
+    /// `path` defaults to `<project>.mp4`.
+    ExportClip {
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        from: Option<usize>,
+        #[serde(default)]
+        to: Option<usize>,
+    },
+}
+
+fn ten() -> f64 {
+    10.0
 }
 
 fn yes() -> bool {
@@ -271,6 +356,13 @@ struct Frame {
     image: RgbaImage,
 }
 
+/// The open clip's data and frames.
+pub(crate) struct ClipCache {
+    path: PathBuf,
+    data: Arc<ClipData>,
+    frames: clip::Frames,
+}
+
 pub struct App {
     pub(crate) session: Session,
     /// The project file `save_project` writes.
@@ -281,6 +373,7 @@ pub struct App {
     /// kept here.
     pub(crate) gallery: Option<GalleryState>,
     frame: Option<Frame>,
+    pub(crate) clip: Option<ClipCache>,
     models: Models,
     pub(crate) fonts: Option<Fonts>,
     /// Font families already looked for (so a missing one is downloaded at most once).
@@ -295,7 +388,7 @@ pub struct App {
 
 impl App {
     pub fn new(config: Config) -> App {
-        App { session: Session::default(), project: None, saved: Some(Document::default()), gallery: None, frame: None, models: Models::default(), fonts: None, font_tried: Default::default(), font_problems: Default::default(), config, revision: 0, on_change: None }
+        App { session: Session::default(), project: None, saved: Some(Document::default()), gallery: None, frame: None, clip: None, models: Models::default(), fonts: None, font_tried: Default::default(), font_problems: Default::default(), config, revision: 0, on_change: None }
     }
 
     pub fn doc(&self) -> &Document {
@@ -385,7 +478,21 @@ impl App {
                 }
                 let cmd: Command = serde_json::from_value(Value::Object(obj)).map_err(bad)?;
                 let mutates = cmd.mutates();
+                let history = matches!(cmd, Command::Undo | Command::Redo);
+                let clip_frame = self.session.doc.clip.as_ref().map(|c| c.frame);
+                let before = (clip_frame.is_some() && mutates).then(|| self.session.doc.clone());
                 let resp = self.session.dispatch(cmd)?;
+                // In a clip: undo keeps the frame shown; edits attach drawings to players.
+                if let Some(f) = clip_frame
+                    && self.session.doc.clip.is_some()
+                    && let Ok(data) = self.clip_data()
+                {
+                    if history {
+                        clip::show_frame(&mut self.session.doc, &data, f);
+                    } else if let Some(b) = &before {
+                        clip::update_followers(b, &mut self.session.doc, &data);
+                    }
+                }
                 let changed = match &resp {
                     Response::History { changed, .. } => *changed,
                     _ => mutates,
@@ -532,7 +639,244 @@ impl App {
             AppCommand::AdjustCamera { edits } => self.adjust_camera(&edits),
             AppCommand::ExportWeb { path, single_file, text, format, max_width, title } => self.export_web(path, single_file, text, format, max_width, title),
             AppCommand::ListFonts => self.list_fonts(),
+            AppCommand::FindShot { video, frame, before, after } => {
+                let video = absolute(Path::new(&video));
+                let probe = football_notes_media::probe(&video).map_err(|e| ApiError::new(ErrorKind::NotFound, e.to_string()))?;
+                let (from, to) = clip::find_shot(&video, probe.fps, frame, before, after).map_err(|e| failed(format!("{e:#}")))?;
+                Ok(Output { value: json!({"from": from, "to": to, "frames": to - from + 1, "seconds": round2((to - from + 1) as f64 / probe.fps), "fps": probe.fps}), image: None })
+            }
+            AppCommand::MakeClip { video, from, to, path, discard_changes } => {
+                self.check_unsaved(discard_changes || self.current_entry().is_some())?;
+                let video = absolute(Path::new(&video));
+                let fail = |e: anyhow::Error| failed(format!("{e:#}"));
+                let an = clip::detect(&video, from, to, &self.config.models, self.config.providers, &mut |_| true).map_err(fail)?;
+                let (data, report) = clip::solve(&video, &an, &mut |_| true).map_err(fail)?;
+                let data_path = clip::data_file(&video, from, to);
+                data.save(&data_path).map_err(fail)?;
+                let mut out = self.open_clip(&data_path, path.map(|p| absolute(Path::new(&p))), discard_changes)?;
+                out.value["report"] = json!(report);
+                Ok(out)
+            }
+            AppCommand::OpenClip { data, path, discard_changes } => self.open_clip(&absolute(Path::new(&data)), path.map(|p| absolute(Path::new(&p))), discard_changes),
+            AppCommand::ClipFrame { frame } => self.clip_frame(frame),
+            AppCommand::ClipInfo => self.clip_info(),
+            AppCommand::FollowPlayer { id, track, from_here, stop, points, point } => match point {
+                Some(i) => self.follow_point(&id, i, track, from_here, stop),
+                None => self.follow_player(&id, track, from_here, stop, points),
+            },
+            AppCommand::ExportClip { path, from, to } => self.export_clip(path, from, to),
         }
+    }
+
+    /// The open clip's data, loaded once and kept.
+    pub fn clip_data(&mut self) -> Result<Arc<ClipData>, ApiError> {
+        let path = self.session.doc.clip_data_path(self.project.as_deref()).ok_or_else(|| invalid("the project is not a clip: make one with make_clip"))?;
+        if self.clip.as_ref().is_none_or(|c| c.path != path) {
+            let data = ClipData::load(&path).map_err(|e| ApiError::new(ErrorKind::NotFound, format!("{e:#}")))?;
+            let video = self.media_path().unwrap_or_else(|| PathBuf::from(&data.video));
+            let frames = clip::Frames::new(video, &data);
+            self.clip = Some(ClipCache { path, data: Arc::new(data), frames });
+        }
+        Ok(self.clip.as_ref().expect("just loaded").data.clone())
+    }
+
+    fn open_clip(&mut self, data_path: &Path, project: Option<PathBuf>, discard: bool) -> Result<Output, ApiError> {
+        let data = ClipData::load(data_path).map_err(|e| ApiError::new(ErrorKind::NotFound, format!("{e:#}")))?;
+        self.leave_current(discard)?;
+        let project = project.unwrap_or_else(|| {
+            let name = data_path.file_name().and_then(|n| n.to_str()).unwrap_or("clip");
+            data_path.with_file_name(format!("{}.fnotes.json", name.trim_end_matches(".json").trim_end_matches(".clip")))
+        });
+        let doc = Document {
+            media: Some(Media { path: data.video.clone(), kind: MediaKind::Video, frame_time: None, source: None }),
+            teams: data.teams.clone(),
+            clip: Some(football_notes_core::document::Clip { data: data_path.display().to_string(), from: data.from, to: data.to, fps: data.fps, frame: 0 }),
+            ..Document::default()
+        };
+        self.session = Session::new(doc);
+        self.project = Some(project.clone());
+        self.saved = None;
+        self.clip = None;
+        let data = self.clip_data()?;
+        clip::show_frame(&mut self.session.doc, &data, 0);
+        let mut value = self.clip_summary(&data);
+        value["project"] = json!(project.display().to_string());
+        let image = if self.config.preview_width > 0 { self.preview(None, true).ok() } else { None };
+        Ok(Output { value, image })
+    }
+
+    fn clip_summary(&self, data: &ClipData) -> Value {
+        let c = self.session.doc.clip.as_ref().expect("a clip");
+        json!({
+            "video": data.video,
+            "from": c.from,
+            "to": c.to,
+            "fps": c.fps,
+            "frames": c.len(),
+            "frame": c.frame,
+            "time": round2(c.time(c.frame) * 100.0) / 100.0,
+            "players_followed": data.tracks.len(),
+        })
+    }
+
+    fn clip_frame(&mut self, frame: usize) -> Result<Output, ApiError> {
+        let data = self.clip_data()?;
+        clip::show_frame(&mut self.session.doc, &data, frame);
+        // The saved copy moves too, so moving through the clip is not an unsaved change.
+        if let Some(s) = self.saved.as_mut()
+            && s.clip.is_some()
+        {
+            clip::show_frame(s, &data, frame);
+        }
+        let c = self.session.doc.clip.as_ref().expect("a clip");
+        let value = json!({"frame": c.frame, "frames": c.len(), "video_frame": c.from + c.frame as u64, "time": c.time(c.frame)});
+        let image = if self.config.preview_width > 0 { self.preview(None, false).ok() } else { None };
+        Ok(Output { value, image })
+    }
+
+    fn clip_info(&mut self) -> Result<Output, ApiError> {
+        let data = self.clip_data()?;
+        let doc = &self.session.doc;
+        let frame = doc.clip.as_ref().expect("a clip").frame;
+        let cam = data.cameras[frame];
+        let tracks: Vec<Value> = data
+            .tracks
+            .iter()
+            .map(|t| {
+                let now = t.at(frame);
+                let detection = doc.detections.iter().find(|d| d.id == format!("t{}", t.id)).map(|d| d.id.clone());
+                json!({
+                    "track": t.id,
+                    "team": t.team,
+                    "frames": [t.start, t.end() - 1],
+                    "pitch": now.map(|p| [round2(p[0]), round2(p[1])]),
+                    "pixel": now.and_then(|p| cam?.project(&Point3::new(p[0], p[1], 0.0))).map(|q| [round2(q.x), round2(q.y)]),
+                    "detection": detection,
+                })
+            })
+            .collect();
+        let following: Vec<Value> = doc
+            .annotations
+            .iter()
+            .filter_map(|a| {
+                if !a.follow.is_empty() {
+                    Some(json!({"id": a.id, "type": a.shape.type_name(), "follow": a.follow, "track_now": football_notes_core::annotation::track_at(&a.follow, frame)}))
+                } else if !a.follow_points.is_empty() {
+                    let now: Vec<_> = a.follow_points.iter().map(|s| football_notes_core::annotation::track_at(s, frame)).collect();
+                    Some(json!({"id": a.id, "type": a.shape.type_name(), "follow_points": a.follow_points, "tracks_now": now}))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let mut value = self.clip_summary(&data);
+        value["camera_position"] = json!(data.camera_position.map(round2));
+        value["tracks"] = json!(tracks);
+        value["following"] = json!(following);
+        Ok(Output { value, image: None })
+    }
+
+    fn follow_player(&mut self, id: &str, track: Option<u32>, from_here: bool, stop: bool, points: bool) -> Result<Output, ApiError> {
+        let data = self.clip_data()?;
+        let frame = self.session.doc.clip.as_ref().expect("a clip").frame;
+        let a = self.session.doc.annotation(id).ok_or_else(|| ApiError::new(ErrorKind::NotFound, format!("no drawing {id}")))?.clone();
+        if points && !stop {
+            if a.space != Space::Pitch || a.pins().len() < 2 {
+                return Err(invalid("only a drawing on the pitch with several points follows point by point"));
+            }
+            let each = clip::players_at_pins(&a, &data, frame);
+            if each.iter().all(Vec::is_empty) {
+                return Err(invalid("none of the drawing's points is on a followed player in this frame"));
+            }
+            self.session.dispatch(Command::UpdateAnnotation { id: id.into(), patch: json!({"follow": [], "follow_points": each}) })?;
+            return Ok(Output { value: json!({"id": id, "follow_points": each}), image: None });
+        }
+        let follow = if stop {
+            Vec::new()
+        } else {
+            let t = match track {
+                Some(t) => data.track(t).map(|t| t.id).ok_or_else(|| invalid(format!("no player track {t}: clip_info lists them")))?,
+                None => {
+                    let p = a.anchor().filter(|_| a.space == Space::Pitch).ok_or_else(|| invalid("pass a track: the drawing has no point on the pitch"))?;
+                    data.nearest_track(frame, p, 4.0).ok_or_else(|| invalid("no followed player near the drawing in this frame: pass a track"))?
+                }
+            };
+            let mut f = if from_here { a.follow.iter().copied().filter(|s| s.from < frame).collect() } else { Vec::new() };
+            f.push(football_notes_core::annotation::FollowSpan { from: if f.is_empty() { 0 } else { frame }, track: t });
+            f
+        };
+        // A drawing follows as a whole or point by point, not both.
+        self.session.dispatch(Command::UpdateAnnotation { id: id.into(), patch: json!({"follow": follow, "follow_points": []}) })?;
+        // Route trails that followed the same player as the drawing change with it.
+        let doc = &mut self.session.doc;
+        if !stop && !matches!(a.shape, Shape::Trail(_)) {
+            for t in doc.annotations.iter_mut().filter(|t| matches!(t.shape, Shape::Trail(_)) && !a.follow.is_empty() && t.follow == a.follow) {
+                t.follow = follow.clone();
+            }
+        }
+        clip::show_frame(doc, &data, frame);
+        Ok(Output { value: json!({"id": id, "follow": follow}), image: None })
+    }
+
+    /// One point of a drawing with several points: onto a player and following them, or left
+    /// on the pitch.
+    fn follow_point(&mut self, id: &str, i: usize, track: Option<u32>, from_here: bool, stop: bool) -> Result<Output, ApiError> {
+        let data = self.clip_data()?;
+        let frame = self.session.doc.clip.as_ref().expect("a clip").frame;
+        let mut a = self.session.doc.annotation(id).ok_or_else(|| ApiError::new(ErrorKind::NotFound, format!("no drawing {id}")))?.clone();
+        let pins = a.pins();
+        if a.space != Space::Pitch || pins.len() < 2 {
+            return Err(invalid("only a drawing on the pitch with several points has points of its own to follow: use follow_player without point"));
+        }
+        let p = *pins.get(i).ok_or_else(|| invalid(format!("the drawing has {} points (0 to {})", pins.len(), pins.len() - 1)))?;
+        let mut each = if a.follow_points.len() == pins.len() { a.follow_points.clone() } else { vec![Vec::new(); pins.len()] };
+        if stop {
+            each[i].clear();
+        } else {
+            let t = match track {
+                Some(t) => data.track(t).map(|t| t.id).ok_or_else(|| invalid(format!("no player track {t}: clip_info lists them")))?,
+                None => data.nearest_track(frame, p, 4.0).ok_or_else(|| invalid("no followed player near that point in this frame: pass a track"))?,
+            };
+            let spans = &mut each[i];
+            if !from_here {
+                spans.clear();
+            }
+            spans.retain(|s| s.from < frame);
+            spans.push(football_notes_core::annotation::FollowSpan { from: if spans.is_empty() { 0 } else { frame }, track: t });
+            // Onto the player's feet, where it will stay.
+            if let Some(q) = data.follow_position(spans, frame) {
+                let mut steps = vec![[0.0, 0.0]; pins.len()];
+                steps[i] = [q[0] - p[0], q[1] - p[1]];
+                a.move_pins(&steps);
+            }
+        }
+        if each.iter().all(Vec::is_empty) {
+            each.clear();
+        }
+        a.follow = Vec::new();
+        a.follow_points = each.clone();
+        self.session.dispatch(Command::ReplaceAnnotation { annotation: a })?;
+        Ok(Output { value: json!({"id": id, "point": i, "follow_points": each}), image: None })
+    }
+
+    fn export_clip(&mut self, path: Option<String>, from: Option<usize>, to: Option<usize>) -> Result<Output, ApiError> {
+        let data = self.clip_data()?;
+        let base = self.project.clone().or_else(|| self.media_path()).ok_or_else(|| invalid("the project has no file"))?;
+        let out = match path {
+            Some(p) => absolute(Path::new(&p)),
+            None => {
+                let name = base.file_name().and_then(|n| n.to_str()).unwrap_or("clip").trim_end_matches(".json").trim_end_matches(".fnotes").to_string();
+                base.with_file_name(format!("{name}.mp4"))
+            }
+        };
+        let video = self.media_path().ok_or_else(|| invalid("the clip has no video"))?;
+        self.ensure_fonts(None);
+        let doc = self.session.doc.clone();
+        let fonts = self.fonts.get_or_insert_with(crate::fonts::load);
+        let t = Instant::now();
+        let range = (from.unwrap_or(0), to.unwrap_or(data.len() - 1));
+        clip::export(&doc, &data, &video, &out, Some(range), fonts, &mut |_, _| true).map_err(|e| failed(format!("{e:#}")))?;
+        Ok(Output { value: json!({"written": out.display().to_string(), "frames": range.1.min(data.len() - 1) + 1 - range.0, "seconds": round2(t.elapsed().as_secs_f64())}), image: None })
     }
 
     pub(crate) fn check_unsaved(&self, discard: bool) -> Result<(), ApiError> {
@@ -556,6 +900,7 @@ impl App {
             "ball": doc.detections.iter().any(|d| d.class == Class::Ball),
             "teams": doc.teams.iter().map(|t| json!({"id": t.id, "name": t.name, "kit": t.kit})).collect::<Vec<_>>(),
             "occlusion": doc.occlusion,
+            "clip": doc.clip.as_ref().map(|c| json!({"from": c.from, "to": c.to, "fps": c.fps, "frames": c.len(), "frame": c.frame})),
             "can_undo": self.session.can_undo(),
             "can_redo": self.session.can_redo(),
             "unsaved_changes": self.unsaved(),
@@ -574,7 +919,15 @@ impl App {
     pub(crate) fn frame(&mut self) -> Result<&RgbaImage, ApiError> {
         let media = self.session.doc.media.as_ref().ok_or_else(|| invalid("the project has no frame: start with new_project"))?;
         if media.kind == MediaKind::Video {
-            return Err(invalid("video frames are not supported yet; export the frame as an image"));
+            let Some(c) = self.session.doc.clip.as_ref() else { return Err(invalid("a video project needs a clip: make one with make_clip")) };
+            let (i, n) = (c.frame, c.from + c.frame as u64);
+            let key = PathBuf::from(format!("{}#{n}", self.media_path().expect("media present").display()));
+            if self.frame.as_ref().is_none_or(|f| f.path != key) {
+                self.clip_data()?;
+                let image = self.clip.as_mut().expect("loaded").frames.get(i).map_err(|e| failed(format!("{e:#}")))?;
+                self.frame = Some(Frame { path: key, image });
+            }
+            return Ok(&self.frame.as_ref().expect("just loaded").image);
         }
         let path = self.media_path().expect("media present");
         if self.frame.as_ref().is_none_or(|f| f.path != path) {
@@ -812,6 +1165,8 @@ fn with_id_tags(doc: &Document) -> Document {
             layer: Layer::Top,
             space: Space::Screen,
             hidden: false,
+            follow: Vec::new(),
+            follow_points: Vec::new(),
             style: Style { text_color, ..style.clone() },
             shape: Shape::Label(Label {
                 text: d.id.clone(),

@@ -113,7 +113,7 @@ pub struct Sink {
 }
 
 impl Sink {
-    fn send(&self, d: Done) {
+    pub fn send(&self, d: Done) {
         self.inbox.lock().unwrap().push(d);
         if let Some(w) = self.waker.lock().unwrap().as_ref() {
             w();

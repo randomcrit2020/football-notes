@@ -4,7 +4,9 @@ pub mod calibrate;
 pub mod players;
 pub mod pnlcalib;
 pub mod runtime;
+pub mod shot;
 pub mod teams;
+pub mod track;
 
 use thiserror::Error;
 

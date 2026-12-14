@@ -596,6 +596,8 @@ fn validate(a: &Annotation) -> Result<(), CommandError> {
         Shape::Link(x) if !ok_points(&x.points, 2) => return bad("needs at least two points"),
         Shape::Freehand(x) if !ok_points(&x.points, 2) => return bad("needs at least two points"),
         Shape::Spotlight(x) if x.holes.is_empty() => return bad("needs at least one hole"),
+        Shape::Trail(_) if a.space != crate::annotation::Space::Pitch => return bad("a trail is painted on the pitch: space must be pitch"),
+        Shape::Trail(x) if !(x.tail.is_finite() && x.tail >= 0.0 && x.points.iter().all(finite)) => return bad("tail must be zero or more seconds"),
         _ => {}
     }
     if !(a.style.width.is_finite() && a.style.width >= 0.0) {
@@ -702,6 +704,8 @@ mod tests {
             layer: Default::default(),
             space: Space::Pitch,
             hidden: false,
+            follow: Vec::new(),
+            follow_points: Vec::new(),
             style: Style::default(),
             shape: Shape::Link(Link { points: pts, dashed: false }),
         };

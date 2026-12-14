@@ -214,6 +214,8 @@ fn contact_sheet(app: &mut App, title: &str, done: &[Exported]) -> Result<RgbaIm
         layer: Layer::Top,
         space: Space::Screen,
         hidden: false,
+        follow: Vec::new(),
+        follow_points: Vec::new(),
         style: Style {
             color: Color::rgba(0, 0, 0, 0),
             width: 1.0,

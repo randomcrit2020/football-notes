@@ -151,9 +151,32 @@ fn overlay(g: &Gui, m: &ViewMap) -> Shape {
             let p1 = m.to_view([b[2] + 4.0, b[3] + 4.0]);
             s = s.stroke(vec![p0, [p1[0], p0[1]], p1, [p0[0], p1[1]], p0], 1.0, Color { a: 0.7, ..accent() });
         }
-        for (_, p) in edit::handles(a, &g.doc) {
+        // In a clip, a drawing with several points shows how each one moves: a round handle
+        // with a ring when it follows a player, a square when it stays on the pitch.
+        let pins = if g.doc.clip.is_some() && a.space == football_notes_core::annotation::Space::Pitch && a.follow.is_empty() { a.pins().len() } else { 0 };
+        for (h, p) in edit::handles(a, &g.doc) {
             let v = m.to_view(p);
-            s = s.line(v, v, 11.0, LineCap::Round, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.6 }).line(v, v, 8.0, LineCap::Round, accent());
+            let pin = match h {
+                edit::Handle::Point(i) if pins > 1 => edit::pin_of(a, i),
+                _ => None,
+            };
+            match pin {
+                Some(i) if a.follow_points.get(i).is_some_and(|s| !s.is_empty()) => {
+                    let ring: Vec<[f32; 2]> = (0..=24).map(|k| k as f32 / 24.0 * std::f32::consts::TAU).map(|t| [v[0] + 9.0 * t.cos(), v[1] + 9.0 * t.sin()]).collect();
+                    s = s
+                        .stroke(ring.clone(), 3.5, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.6 })
+                        .stroke(ring, 1.8, accent())
+                        .line(v, v, 11.0, LineCap::Round, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.6 })
+                        .line(v, v, 8.0, LineCap::Round, accent());
+                }
+                Some(_) => {
+                    let sq = |r: f32| vec![[v[0] - r, v[1] - r], [v[0] + r, v[1] - r], [v[0] + r, v[1] + r], [v[0] - r, v[1] + r]];
+                    s = s.fill(sq(5.5), Color { r: 0.0, g: 0.0, b: 0.0, a: 0.6 }).fill(sq(4.0), Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 });
+                }
+                None => {
+                    s = s.line(v, v, 11.0, LineCap::Round, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.6 }).line(v, v, 8.0, LineCap::Round, accent());
+                }
+            }
         }
     }
     s

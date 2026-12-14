@@ -36,7 +36,7 @@ pub struct Keypoint {
 }
 
 /// A detected line (1–23): its two visible extremities in source-image pixels.
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, serde::Deserialize)]
 pub struct Line {
     pub id: usize,
     pub a: Point2<f64>,

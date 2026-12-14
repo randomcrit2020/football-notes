@@ -290,6 +290,7 @@ pub fn view(g: &Gui, k: &Kit) -> Option<El> {
             .child(Button::new("+10 s").on_press(|g: &mut Gui| step(g, 10.0)).build(k).key("v-fwd10"))
             .child(Button::new("+1 min").on_press(|g: &mut Gui| step(g, 60.0)).build(k).key("v-fwd60"))
             .child(el().grow(1.0))
+            .children((g.clip_pick.is_none()).then(|| Button::new("Make clip…").on_press(|g: &mut Gui| crate::clip_view::start_pick(g)).help("A clip of the camera shot around this moment: drawings follow the players as it plays").build(k).key("v-clip")))
             .child(
                 Button::new(if v.theatre { "Show panels" } else { "Hide panels" })
                     .on_press(|g: &mut Gui| {
@@ -304,6 +305,7 @@ pub fn view(g: &Gui, k: &Kit) -> Option<El> {
             .child(Button::new(take).on_press(|g: &mut Gui| take_frame(g)).help("Enter").build(k).key("v-use"))
             .child(Button::new("Close").on_press(|g: &mut Gui, _: &mut Tx| g.video = None).help("Esc").build(k).key("v-close")),
     );
+    controls = controls.children(crate::clip_view::pick_bar(g, k));
     controls = controls.child(small("← → one frame   ·   Shift ±1 s   ·   Ctrl ±10 s   ·   ↑ ↓ ±1 min   ·   Enter takes the frame   ·   F hides the panels").key("video-keys"));
     Some(col().key("video").grow(1.0).min_w(0.0).min_h(0.0).child(frame).child(controls))
 }

@@ -178,6 +178,67 @@ impl Drop for FrameReader {
         let _ = self.child.wait();
     }
 }
+/// Encodes raw RGBA frames into an H.264 MP4 through one ffmpeg process.
+pub struct VideoWriter {
+    child: Option<std::process::Child>,
+    input: Option<std::process::ChildStdin>,
+    out: std::path::PathBuf,
+    frame_bytes: usize,
+}
+
+impl VideoWriter {
+    /// Starts writing `out` (overwritten) at `fps` frames per second.
+    pub fn create(out: &Path, width: u32, height: u32, fps: f64) -> Result<VideoWriter, Error> {
+        let mut cmd = Command::new("ffmpeg");
+        cmd.args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{width}x{height}"), "-r", &format!("{fps:.6}"), "-i", "-"])
+            .args(["-an", "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p", "-movflags", "+faststart"])
+            .arg(out)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(Error::NoFfmpeg),
+            Err(e) => return Err(e.into()),
+        };
+        let input = child.stdin.take();
+        Ok(VideoWriter { child: Some(child), input, out: out.to_path_buf(), frame_bytes: width as usize * height as usize * 4 })
+    }
+
+    /// Adds one frame (RGBA, the size given to `create`).
+    pub fn write(&mut self, rgba: &[u8]) -> Result<(), Error> {
+        use std::io::Write;
+        if rgba.len() != self.frame_bytes {
+            return Err(Error::Ffmpeg(self.out.display().to_string(), format!("frame of {} bytes, expected {}", rgba.len(), self.frame_bytes)));
+        }
+        let input = self.input.as_mut().expect("open until finish");
+        input.write_all(rgba).map_err(|e| Error::Ffmpeg(self.out.display().to_string(), e.to_string()))
+    }
+
+    /// Closes the input and waits for ffmpeg to finish the file.
+    pub fn finish(mut self) -> Result<(), Error> {
+        drop(self.input.take());
+        let output = self.child.take().expect("running until finish").wait_with_output()?;
+        if output.status.success() { Ok(()) } else { Err(Error::Ffmpeg(self.out.display().to_string(), String::from_utf8_lossy(&output.stderr).trim().to_string())) }
+    }
+}
+
+impl Drop for VideoWriter {
+    /// Not finished (an error part-way): stop ffmpeg.
+    fn drop(&mut self) {
+        if let Some(mut c) = self.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
 /// The frame at `seconds` as PNG bytes, scaled down to `max_width` (for scrubbing previews).
 pub fn preview_frame(video: &Path, seconds: f64, max_width: u32) -> Result<Vec<u8>, Error> {
     let result = Command::new("ffmpeg")

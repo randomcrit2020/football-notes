@@ -66,6 +66,23 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "Clips",
+        &[
+            ("Make a clip of the camera shot shown", "Make clip… under the video"),
+            ("Play / pause", "Space"),
+            ("One frame back / on (ten)", ", / .  (< / >)"),
+            ("First / last frame", "Home / End"),
+            ("A ring, label or spotlight follows the player", "Put it on them"),
+            ("Arrow ends, link points, zone corners on players follow them", "Draw on them"),
+            ("A drawing on empty grass stays on that spot", "Draw there"),
+            ("Point on a player: round handle; on the pitch: square", "Select the drawing"),
+            ("Put a point on a player or the pitch", "Right-click it / Player, Pitch"),
+            ("Paint their route on the grass", "Select it, Paint their route"),
+            ("Move it to the right player after a swap", "Drag it onto them"),
+            ("Write the clip as a video", "Export video…"),
+        ],
+    ),
+    (
         "Camera tool",
         &[
             ("Fix a point or a found line", "Drag it"),

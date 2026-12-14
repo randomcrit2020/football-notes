@@ -1626,3 +1626,248 @@ fn readme_screenshots() {
     rt.click("help");
     shot_to(&mut rt, &out.join("help.png"));
 }
+/// A 2-second test video (50 frames at 25 fps) and a clip of it: a fixed camera and two players
+/// running across, the first one seen as detection `t1`. `None` without ffmpeg.
+fn clip_fixture(dir: &Path) -> Option<(PathBuf, PathBuf)> {
+    let video = dir.join("match.mp4");
+    let made = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=25:duration=2", "-pix_fmt", "yuv420p"])
+        .arg(&video)
+        .status();
+    if !made.is_ok_and(|s| s.success()) {
+        return None;
+    }
+    let cam = Camera::look_at(Point3::new(0.0, -60.0, 20.0), Point3::new(0.0, 0.0, 0.0), 700.0, Vector2::new(320.0, 180.0));
+    let n = 50;
+    let run = |y: f64| (0..n).map(|f| [-10.0 + 0.2 * f as f64, y]).collect::<Vec<_>>();
+    let detections: Vec<Vec<Detection>> = (0..n)
+        .map(|f| {
+            let p = [-10.0 + 0.2 * f as f64, 0.0];
+            let q = cam.project(&Point3::new(p[0], p[1], 0.0)).unwrap();
+            vec![serde_json::from_value(json!({"id": "t1", "class": "person", "bbox": [q.x - 8.0, q.y - 40.0, q.x + 8.0, q.y], "foot": [q.x, q.y], "pitch": p, "team": "a"})).unwrap()]
+        })
+        .collect();
+    let data = football_notes_api::clip::ClipData {
+        video: video.display().to_string(),
+        from: 0,
+        to: n as u64 - 1,
+        size: [640, 360],
+        fps: 25.0,
+        camera_position: [0.0, -60.0, 20.0],
+        cameras: vec![Some(cam); n],
+        detections,
+        teams: serde_json::from_value(json!([{"id": "a", "name": "Arsenal", "kit": ["#EF0107"]}])).unwrap(),
+        tracks: vec![
+            football_notes_api::clip::ClipTrack { id: 1, team: Some("a".into()), start: 0, path: run(0.0) },
+            football_notes_api::clip::ClipTrack { id: 2, team: Some("a".into()), start: 0, path: run(6.0) },
+        ],
+    };
+    let path = dir.join("match-0-49.clip.json");
+    data.save(&path).unwrap();
+    Some((video, path))
+}
+
+fn ring_centre(g: &Gui, id: &str) -> [f64; 2] {
+    match &g.doc.annotation(id).unwrap().shape {
+        Shape::Ellipse(e) => e.center,
+        _ => panic!("not a ring"),
+    }
+}
+
+#[test]
+fn a_clip_plays_its_drawings_follow_the_players_and_it_exports() {
+    let dir = tmp("clip");
+    let Some((_, data)) = clip_fixture(&dir) else {
+        eprintln!("skipped: no ffmpeg");
+        return;
+    };
+    let mut rt = runtime(&dir);
+    rt.update(|g, _| crate::files::open(g, &data));
+    settle(&mut rt);
+    assert!(rt.state.has_picture(), "{:?}", rt.state.error);
+    assert!(rt.find("clip-bar").is_some(), "the timeline under the picture");
+    rt.click("clip-fwd");
+    settle(&mut rt);
+    assert_eq!(rt.state.doc.clip.as_ref().unwrap().frame, 1);
+
+    // A ring put on the first player follows them.
+    rt.update(|g, _| g.exec("add_annotation", json!({"annotation": {"type": "ellipse", "center": [-9.7, 0.1]}}), None));
+    settle(&mut rt);
+    let ring = rt.state.doc.annotations[0].id.clone();
+    assert_eq!(rt.state.doc.annotations[0].follow.len(), 1, "follows the player it was put on");
+    rt.update(|g, _| g.select(Some(ring.clone())));
+    settle(&mut rt);
+    assert!(rt.find("follow-who").is_some());
+    rt.click("follow-route");
+    settle(&mut rt);
+    let trail = rt.state.selected.clone().expect("the new trail is selected");
+    assert!(rt.find("trail-start").is_some(), "the trail's own settings");
+
+    // A link between the two players keeps each end on its player.
+    rt.update(|g, _| g.exec("add_annotation", json!({"annotation": {"type": "link", "points": [[-9.8, 0.0], [-9.8, 6.0]]}}), None));
+    settle(&mut rt);
+    let link = rt.state.doc.annotations.last().unwrap().id.clone();
+    // Its points show as on a player, and each can be put on the pitch and back.
+    rt.update(|g, _| g.select(Some(link.clone())));
+    settle(&mut rt);
+    let at = crate::edit::handles(rt.state.doc.annotation(&link).unwrap(), &rt.state.doc)[1].1;
+    let target = crate::context_menu::Target::Drawing(link.clone());
+    assert_eq!(crate::context_menu::pin_under(&rt.state, &target, at, 1.0), Some((1, true)));
+    assert!(rt.find("follow-pin-1").is_some());
+    let before = rt.state.doc.annotation(&link).unwrap().pins()[1];
+    rt.update(|g, _| crate::clip_view::follow_pin(g, 1, false));
+    settle(&mut rt);
+    let l = rt.state.doc.annotation(&link).unwrap().clone();
+    assert!(l.follow_points[1].is_empty() && !l.follow_points[0].is_empty(), "{:?}", l.follow_points);
+    assert_eq!(crate::context_menu::pin_under(&rt.state, &target, at, 1.0), Some((1, false)));
+    key(&mut rt, Key::Text(".".into()), false);
+    assert_eq!(rt.state.doc.annotation(&link).unwrap().pins()[1], before, "on the pitch it stays put");
+    key(&mut rt, Key::Text(",".into()), false);
+    rt.update(|g, _| crate::clip_view::follow_pin(g, 1, true));
+    settle(&mut rt);
+    assert!(!rt.state.doc.annotation(&link).unwrap().follow_points[1].is_empty());
+    rt.update(|g, _| g.select(Some(trail.clone())));
+    settle(&mut rt);
+
+    for _ in 0..9 {
+        key(&mut rt, Key::Text(".".into()), false);
+    }
+    assert_eq!(rt.state.doc.clip.as_ref().unwrap().frame, 10);
+    let Shape::Link(l) = &rt.state.doc.annotation(&link).unwrap().shape else { panic!() };
+    assert!((l.points[0][0] - (-9.8 + 1.8)).abs() < 1e-6 && (l.points[1][0] - (-9.8 + 1.8)).abs() < 1e-6, "{:?}", l.points);
+    let c = ring_centre(&rt.state, &ring);
+    assert!((c[0] - (-9.7 + 0.2 * 9.0)).abs() < 1e-6 && (c[1] - 0.1).abs() < 1e-6, "moved with the player: {c:?}");
+    let Shape::Trail(t) = &rt.state.doc.annotation(&trail).unwrap().shape else { panic!() };
+    assert!(t.points.len() >= 5, "the route grew behind them: {:?}", t.points);
+    shot(&mut rt, "clip");
+
+    // Playing: one second later it is 25 frames on.
+    rt.click("clip-play");
+    settle(&mut rt);
+    assert!(rt.state.clip_play.is_some());
+    rt.update(|g, _| {
+        crate::clip_view::rewind_play_for_tests(g, 1.0);
+        crate::clip_view::tick(g);
+    });
+    settle(&mut rt);
+    assert_eq!(rt.state.doc.clip.as_ref().unwrap().frame, 35);
+    rt.update(|g, _| g.selected = None);
+    key(&mut rt, Key::Escape, false);
+    key(&mut rt, Key::Text(" ".into()), false);
+    assert!(rt.state.clip_play.is_none(), "Space pauses");
+
+    // Undo takes back the two point switches, the link and the trail, and keeps the frame.
+    key(&mut rt, Key::Command('z'), true);
+    assert!(rt.state.doc.annotation(&link).unwrap().follow_points[1].is_empty());
+    key(&mut rt, Key::Command('z'), true);
+    key(&mut rt, Key::Command('z'), true);
+    assert!(rt.state.doc.annotation(&link).is_none());
+    key(&mut rt, Key::Command('z'), true);
+    assert!(rt.state.doc.annotation(&trail).is_none());
+    assert_eq!(rt.state.doc.clip.as_ref().unwrap().frame, 35);
+    let c = ring_centre(&rt.state, &ring);
+    assert!((c[0] - (-9.7 + 0.2 * 34.0)).abs() < 1e-6, "the ring is still with the player: {c:?}");
+
+    // Moving through the clip is not an unsaved change; saving and exporting work.
+    key(&mut rt, Key::Command('s'), true);
+    key(&mut rt, Key::Text(",".into()), false);
+    assert!(!rt.state.unsaved(), "{:?}", rt.state.info);
+    rt.click("clip-export");
+    settle(&mut rt);
+    assert!(rt.state.status.starts_with("Exported 50 frames"), "{} {:?}", rt.state.status, rt.state.error);
+    let mp4 = dir.join("match-0-49.mp4");
+    assert!(std::fs::metadata(&mp4).map(|m| m.len() > 1000).unwrap_or(false));
+    let saved = Document::load(&dir.join("match-0-49.fnotes.json")).unwrap();
+    assert!(saved.clip.is_some() && saved.annotations.len() == 1);
+}
+
+#[test]
+fn make_clip_snaps_to_the_shot_and_its_ends_move() {
+    let dir = tmp("pick");
+    let Some((video, _)) = clip_fixture(&dir) else {
+        eprintln!("skipped: no ffmpeg");
+        return;
+    };
+    let mut rt = runtime(&dir);
+    rt.update(|g, _| crate::files::open(g, &video));
+    settle(&mut rt);
+    assert!(rt.state.video.is_some());
+    rt.update(|g, _| crate::video::seek_frame(g, 20));
+    settle(&mut rt);
+    rt.click("v-clip");
+    settle(&mut rt);
+    let p = rt.state.clip_pick.as_ref().expect("choosing a clip");
+    assert!(!p.finding);
+    assert_eq!((p.from, p.to), (0, 49), "no cut in the test video: all of it");
+    assert!(rt.find("clip-make").is_some());
+    rt.update(|g, _| crate::video::seek_frame(g, 30));
+    settle(&mut rt);
+    rt.click("clip-end-here");
+    settle(&mut rt);
+    assert_eq!(rt.state.clip_pick.as_ref().map(|p| (p.from, p.to)), Some((0, 30)));
+    rt.click("clip-cancel");
+    settle(&mut rt);
+    assert!(rt.state.clip_pick.is_none());
+}
+/// A look at a real clip: `CLIP=<path to .clip.json> cargo test -p football-notes-gui real_clip -- --ignored`.
+#[test]
+#[ignore]
+fn real_clip() {
+    let Ok(path) = std::env::var("CLIP") else { return };
+    let dir = tmp("real-clip");
+    let mut rt = runtime(&dir);
+    rt.update(|g, _| crate::files::open(g, Path::new(&path)));
+    settle(&mut rt);
+    assert!(rt.state.has_picture(), "{:?}", rt.state.error);
+    let track: u32 = std::env::var("TRACK").ok().and_then(|t| t.parse().ok()).unwrap_or(8);
+    let at = rt.state.doc.detection(&format!("t{track}")).and_then(|d| d.pitch).expect("the player in the first frame");
+    rt.update(|g, _| g.exec("add_annotation", json!({"annotation": {"type": "ellipse", "center": at, "style": {"color": "#FFD23F"}}}), None));
+    settle(&mut rt);
+    rt.update(|g, _| g.exec("add_annotation", json!({"annotation": {"type": "label", "text": "Arsenal #41", "target": at, "layer": "top", "style": {"color": "#FFD23F"}}}), None));
+    settle(&mut rt);
+    let ring = rt.state.doc.annotations[0].id.clone();
+    rt.update(|g, _| g.select(Some(ring)));
+    settle(&mut rt);
+    rt.click("follow-route");
+    settle(&mut rt);
+    rt.click("f-trail-head");
+    settle(&mut rt);
+    // A link between them and the two nearest team-mates, each ringed, as broadcasters draw a line.
+    let team = rt.state.doc.detection(&format!("t{track}")).and_then(|d| d.team.clone());
+    let mut mates: Vec<[f64; 2]> = rt.state.doc.detections.iter().filter(|d| d.id.starts_with('t') && d.id != format!("t{track}") && d.team == team).filter_map(|d| d.pitch).collect();
+    mates.sort_by(|p, q| ((p[0] - at[0]).hypot(p[1] - at[1])).total_cmp(&(q[0] - at[0]).hypot(q[1] - at[1])));
+    let points = vec![mates[1], at, mates[0]];
+    for p in &points[..] {
+        if *p != at {
+            rt.update(|g, _| g.exec("add_annotation", json!({"annotation": {"type": "ellipse", "center": p, "style": {"color": "#1E4FA8"}}}), None));
+            settle(&mut rt);
+        }
+    }
+    rt.update(|g, _| g.exec("add_annotation", json!({"annotation": {"type": "link", "points": points, "style": {"color": "#1E4FA8", "width": 0.12}}}), None));
+    settle(&mut rt);
+    // A zone between three players, a pass between two, and a zone on empty grass.
+    let third = mates[2];
+    rt.update(|g, _| g.exec("add_annotation", json!({"annotation": {"type": "zone", "points": [at, mates[0], third], "style": {"color": "#FF5A5F", "fill": "#FF5A5F", "fill_opacity": 0.22}}}), None));
+    settle(&mut rt);
+    let zone = rt.state.doc.annotations.last().unwrap().id.clone();
+    rt.update(|g, _| g.exec("add_annotation", json!({"annotation": {"type": "arrow", "start": mates[1], "end": third, "style": {"color": "#FFFFFF"}}}), None));
+    settle(&mut rt);
+    let grass = [[at[0] - 14.0, at[1] + 4.0], [at[0] - 6.0, at[1] + 12.0]];
+    rt.update(|g, _| g.exec("add_annotation", json!({"annotation": {"type": "zone", "kind": "rectangle", "points": grass, "style": {"color": "#3DDC97", "fill": "#3DDC97", "fill_opacity": 0.2}}}), None));
+    settle(&mut rt);
+    let a = |rt: &Runtime<Gui>, id: &str| rt.state.doc.annotation(id).unwrap().clone();
+    assert_eq!(a(&rt, &zone).follow_points.iter().filter(|s| !s.is_empty()).count(), 3, "every corner on a player");
+    let fixed = rt.state.doc.annotations.last().unwrap().id.clone();
+    assert!(a(&rt, &fixed).follow_points.is_empty() && a(&rt, &fixed).follow.is_empty());
+    rt.update(|g, _| g.select(Some(zone)));
+    settle(&mut rt);
+    // The third corner stays on the pitch: a square handle, "Pitch" in the inspector.
+    rt.update(|g, _| crate::clip_view::follow_pin(g, 2, false));
+    settle(&mut rt);
+    shot(&mut rt, "real-clip-0");
+    rt.update(|g, _| crate::clip_view::goto(g, 420));
+    settle(&mut rt);
+    let Shape::Zone(z) = &a(&rt, &fixed).shape else { panic!() };
+    assert_eq!(z.points, grass.to_vec(), "the grass zone keeps its place on the pitch");
+    shot(&mut rt, "real-clip");
+}

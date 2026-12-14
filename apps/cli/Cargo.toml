@@ -15,6 +15,7 @@ anyhow = { workspace = true }
 clap = { workspace = true }
 football-notes-api = { workspace = true }
 football-notes-core = { workspace = true }
+football-notes-media = { workspace = true }
 football-notes-render = { workspace = true }
 football-notes-vision = { workspace = true }
 image = { workspace = true }

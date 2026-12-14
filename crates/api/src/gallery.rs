@@ -878,6 +878,7 @@ fn scale_screen(a: &mut Annotation, k: f64) {
             }
         }
         Shape::Freehand(x) => x.points.iter_mut().for_each(s),
+        Shape::Trail(x) => x.points.iter_mut().for_each(s),
     }
     a.style.width *= k;
 }

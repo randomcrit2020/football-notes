@@ -434,6 +434,7 @@ pub fn points(a: &Annotation) -> Vec<Px> {
             })
             .collect(),
         Shape::Freehand(x) => x.points.clone(),
+        Shape::Trail(_) => Vec::new(),
     }
 }
 
@@ -467,6 +468,46 @@ fn set_points(a: &mut Annotation, pts: &[Px]) {
             }
         }
         Shape::Freehand(x) => x.points.iter_mut().for_each(next),
+        Shape::Trail(_) => {}
+    }
+}
+
+/// Which of [`Annotation::pins`] (the points that can each follow a player in a clip) point
+/// handle `i` belongs to: an arrow's bend points belong to none, a polygon hole's corners to
+/// that hole.
+pub fn pin_of(a: &Annotation, i: usize) -> Option<usize> {
+    match &a.shape {
+        Shape::Arrow(x) => match i {
+            0 => Some(0),
+            _ if i == x.controls.len() + 1 => Some(1),
+            _ => None,
+        },
+        Shape::Spotlight(x) => {
+            let mut n = 0;
+            for (hole, h) in x.holes.iter().enumerate() {
+                n += match h {
+                    Hole::Circle { .. } => 1,
+                    Hole::Polygon { points } => points.len(),
+                };
+                if i < n {
+                    return Some(hole);
+                }
+            }
+            None
+        }
+        Shape::Freehand(_) | Shape::Trail(_) => None,
+        _ => Some(i),
+    }
+}
+
+/// What to call pin `i` of the drawing in the inspector.
+pub fn pin_name(a: &Annotation, i: usize) -> String {
+    match &a.shape {
+        Shape::Arrow(_) => ["Start", "End"].get(i).unwrap_or(&"End").to_string(),
+        Shape::Distance(_) => ["From", "To"].get(i).unwrap_or(&"To").to_string(),
+        Shape::Zone(_) => format!("Corner {}", i + 1),
+        Shape::Spotlight(_) => format!("Hole {}", i + 1),
+        _ => format!("Point {}", i + 1),
     }
 }
 

@@ -7,6 +7,7 @@
 //! agent can work in the open window while you watch.
 
 mod camera_view;
+mod clip_view;
 mod context_menu;
 mod help;
 mod edit;
@@ -73,7 +74,7 @@ fn poll(g: &mut Gui, _now: f64, tx: &mut Tx) -> bool {
     if EXTERNAL.swap(false, Ordering::SeqCst) {
         g.worker.submit(state::Job::Refresh);
     }
-    let changed = g.drain();
+    let changed = g.drain() | clip_view::tick(g);
     if changed {
         tx.set_title(window_title(g));
     }
@@ -98,7 +99,7 @@ fn on_key(g: &mut Gui, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return false;
     }
-    if video::on_key(g, ev) {
+    if video::on_key(g, ev) || clip_view::on_key(g, ev) {
         return true;
     }
     match &ev.key {
@@ -206,6 +207,7 @@ fn view(g: &Gui, _cx: &mut Cx<Gui>) -> El {
                     .min_w(0.0)
                     .min_h(0.0)
                     .child(if g.has_picture() { viewport::viewport(g) } else { welcome(&k) })
+                    .children(clip_view::bar(g, &k))
                     .children(gallery_view::filmstrip(g));
                 row().key("editor").grow(1.0).min_h(0.0).child(panels::tools(g)).child(centre).child(panels::inspector(g, &k))
             }

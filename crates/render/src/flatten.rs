@@ -82,6 +82,7 @@ pub fn flatten(a: &Annotation, cam: Option<&Camera>, size: (u32, u32), fonts: &m
         Shape::Label(x) => k.label(x, fonts),
         Shape::Spotlight(x) => k.spotlight(x),
         Shape::Freehand(x) => k.freehand(x),
+        Shape::Trail(x) => k.trail(x),
     }
 }
 
@@ -479,6 +480,46 @@ impl Ctx<'_> {
             })
             .collect();
         Ok(vec![Prim::Dim { holes, alpha: s.dim.clamp(0.0, 1.0), feather: s.feather.max(0.0) }])
+    }
+
+    /// A player's route behind them: a band along the points (solid or dashed) whose old end
+    /// fades in, with an optional arrowhead at the player.
+    fn trail(&self, t: &annotation::Trail) -> Result<Vec<Prim>, String> {
+        let pts: Vec<V2> = t.points.iter().copied().map(v).collect();
+        let path = Path::polyline(&pts, self.step());
+        let len = path.length();
+        // Before the route starts (or while the player stands still) there is nothing to paint.
+        if pts.len() < 2 || len < 1e-3 {
+            return Ok(Vec::new());
+        }
+        let w = self.width();
+        let hw = if t.head { 3.2 * w } else { 0.0 };
+        let hl = if t.head { (3.2 * w).min(len * 0.5) } else { 0.0 };
+        let shaft = path.slice(0.0, len - hl * 0.8);
+        let pieces: Vec<Path> = match t.line {
+            LineKind::Dashed => {
+                let d = annotation::default_dash();
+                dash_intervals(shaft.length(), d[0] * w, d[1] * w).into_iter().map(|(a, b)| shaft.slice(a, b)).collect()
+            }
+            _ => vec![shaft],
+        };
+        let mut contours: Vec<Vec<P>> = pieces.iter().filter_map(|p| self.ribbon(p, |_| w, |_| 0.0)).collect();
+        if hl > 0.0
+            && let Some(head) = self.head(&path, len, hl, hw, 0.12, 0.0, 0.0, &|_| 0.0)
+        {
+            contours.push(orient(head));
+        }
+        if contours.is_empty() {
+            return Err("trail is outside the camera view".into());
+        }
+        let mut out = Vec::new();
+        if self.st.shadow {
+            out.push(self.shadow_of(&contours));
+        }
+        let fade = (t.fade > 0.0).then(|| Some([self.m.map(path.at(0.0).p, 0.0)?, self.m.map(path.at(len * t.fade.clamp(0.0, 1.0)).p, 0.0)?])).flatten();
+        self.outline(&contours, &mut out);
+        out.push(Prim::Fill { contours, color: self.st.color, fade, blur: 0.0 });
+        Ok(out)
     }
 
     fn freehand(&self, f: &annotation::Freehand) -> Result<Vec<Prim>, String> {
