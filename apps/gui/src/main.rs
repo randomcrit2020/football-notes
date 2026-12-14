@@ -81,6 +81,21 @@ fn poll(g: &mut Gui, _now: f64, tx: &mut Tx) -> bool {
     changed
 }
 
+/// The tactics board icon (apps/gui/assets) on the window and the taskbar. On Windows it is
+/// the executable's own icon resource (build.rs), drawn at each size; elsewhere the 256 px PNG.
+fn set_icon() {
+    #[cfg(windows)]
+    rune::set_app_icon_resource(ICON_RESOURCE);
+    #[cfg(not(windows))]
+    if let Err(e) = rune::set_app_icon(include_bytes!("../assets/icon.png").as_slice()) {
+        eprintln!("icon: {e}");
+    }
+}
+
+/// The icon's resource id; build.rs gives the .ico the same one.
+#[cfg(windows)]
+const ICON_RESOURCE: u16 = 1;
+
 fn window_title(g: &Gui) -> String {
     let name = match (&g.gallery, g.info.get("project").and_then(|p| p.as_str())) {
         (Some(gal), _) => gal["title"].as_str().unwrap_or("Gallery").to_string(),
@@ -292,6 +307,7 @@ fn main() {
         eprintln!("HTTP API on http://127.0.0.1:{port}/api (MCP at /mcp)");
     }
     let _ = STARTUP.set(Mutex::new(Some(Startup { app, open: args.open })));
+    set_icon();
     let spec = AppSpec { setup: Some(setup), poll: Some(poll), on_key: Some(on_key), min_size: Some((1000.0, 640.0)), ..AppSpec::new("football-notes", (1440.0, 900.0), init, view) };
     let app = rune::App::new(spec);
     app.handle().set_color_scheme(ColorScheme::Dark);

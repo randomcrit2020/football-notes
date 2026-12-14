@@ -1,4 +1,30 @@
-# football-notes
+<p align="center">
+  <img src="apps/gui/assets/icon.png" width="128" height="128" alt="football-notes icon: a tactics board with a circle, an arrow and a cross">
+</p>
+
+<h1 align="center">football-notes</h1>
+
+<p align="center">
+  <strong>Draw on football broadcast frames and clips, in the camera's perspective.</strong><br>
+  Rings, passes, runs, zones and names that sit on the grass, follow the players and export as
+  pictures, galleries or video.
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img alt="Licence: AGPL v3 or later" src="https://img.shields.io/badge/licence-AGPL--3.0--or--later-blue"></a>
+  <img alt="Version 0.1.0" src="https://img.shields.io/badge/version-0.1.0-informational">
+  <img alt="Platform: Windows 10 and 11, 64-bit" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6">
+  <img alt="Written in Rust" src="https://img.shields.io/badge/made%20with-Rust-B7410E">
+  <img alt="API: MCP and HTTP" src="https://img.shields.io/badge/API-MCP%20%2B%20HTTP-6f42c1">
+</p>
+
+<p align="center">
+  <a href="#what-it-does">What it does</a> ·
+  <a href="#install">Install</a> ·
+  <a href="#your-first-picture">First picture</a> ·
+  <a href="#command-line-and-api">Command line and API</a> ·
+  <a href="#licence-and-credits">Licence</a>
+</p>
 
 Mark up football broadcast frames with drawings that sit on the pitch: rings around players,
 pass and run arrows, zones, distances and name labels, all in the camera's perspective. The
@@ -28,9 +54,9 @@ drawings; all rights stay with their owners.</sub>
 - **Works from video:** scrub a full match frame by frame and take moments straight into a
   gallery, or make a clip of a camera shot: every drawing stays on the grass as the camera moves, and
   rings, arrows, links and zone corners put on players follow them as it plays (each point set
-  to follow a player or stay on the pitch), and where the tracking lost or swapped a
-  player, a click on them fixes it and every route is redrawn,
-  their route is painted on the grass behind them, and the clip exports as an MP4.
+  to follow a player or stay on the pitch), their route is painted on the grass behind them,
+  a click on a player fixes the tracking where it lost or swapped them, and the clip exports
+  as an MP4.
 - **Has an API:** every command is available over MCP and HTTP, so an agent can draw in the
   window while you watch.
 
@@ -228,6 +254,8 @@ how each part works.
 Broadcast footage is copyrighted: keep any you work with in `samples/`, which git ignores.
 
 ## Licence and credits
+
+The app icon (`apps/gui/assets`) is part of football-notes and under the same licence.
 
 football-notes is free software under the [GNU AGPL v3 or later](LICENSE).
 

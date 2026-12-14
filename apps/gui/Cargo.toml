@@ -24,3 +24,6 @@ rune-kit = { git = "https://github.com/anomalyco/rune", rev = "d81a070ccbb97d435
 football-notes-media = { workspace = true }
 serde_json = { workspace = true }
 tokio = { version = "1", features = ["rt-multi-thread"] }
+
+[build-dependencies]
+winresource = "0.1"
