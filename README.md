@@ -73,17 +73,19 @@ drawings; all rights stay with their owners.</sub>
 
 For Windows 10 and 11 (64-bit). Nothing else to install.
 
-1. Download **football-notes-0.1.0-windows-x64.zip** (720 MB) from the
+1. Download **football-notes-0.1.0-windows-x64.zip** from the
    [latest release](https://github.com/randomcrit2020/football-notes/releases/latest).
 2. Right-click the zip, choose **Extract All…**, and pick where to keep it (Documents is fine).
 3. Open the `football-notes` folder and double-click **football-notes-gui.exe**.
+4. The first time, the app offers to download its AI models (766 MB, once): click **Download**.
 
 The first time, Windows may say "Windows protected your PC", because this free app isn't signed
 by a company. Click **More info**, then **Run anyway**.
 
-Keep the folder's files together: the app finds its AI models in the `models` folder next to
-it. Any graphics card with DirectX 12 runs them; without one they run, more slowly, on the
-processor. Pin the app to the taskbar or Start to open it again.
+Pictures, drawing and saving work while the models download, or without them; Find the camera
+and Find players need them. They go in a `models` folder next to the app, and each file is
+checked before it is used. Any graphics card with DirectX 12 runs them; without one they run,
+more slowly, on the processor. Pin the app to the taskbar or Start to open it again.
 
 **Videos (optional).** Pictures work straight away. To open videos the app uses the free tool
 ffmpeg: open PowerShell from the Start menu, paste this line, press Enter, then restart
@@ -93,7 +95,8 @@ football-notes.
 winget install --id Gyan.FFmpeg -e
 ```
 
-**Updating.** Download the new zip and replace the folder. Your projects are saved next to your
+**Updating.** Download the new zip and replace the folder, keeping the `models` folder (the app
+downloads models again only when a release needs new ones). Your projects are saved next to your
 pictures, not in the app's folder.
 
 ## Build from source
@@ -109,7 +112,7 @@ These are the files the app needs to run, about 0.9 GB:
 |---|---|---|
 | `football-notes-gui.exe` | 79 MB | the editor (ONNX Runtime, the AI inference library, is built into it) |
 | `DirectML.dll` | 18 MB | runs the models on any DirectX 12 GPU; placed next to the program by the build |
-| `models\` (5 files) | 731 MB | the AI models: pitch calibration 504 MB, player detection 107 MB, player masks 120 MB |
+| `models\` (5 files) | 766 MB | the AI models, downloaded by the app: pitch calibration 528 MB, player detection 112 MB, player masks 126 MB |
 | `football-notes.exe` | 36 MB | optional: command line, MCP and HTTP API |
 
 Optional extras:
@@ -129,7 +132,7 @@ own folder (step 6), all of them can be deleted or uninstalled.
 | [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/), "Desktop development with C++" | 2022 or later | about 3 GB | the linker and Windows SDK that Rust uses on Windows |
 | [Rust](https://rustup.rs) (rustup, MSVC toolchain) | 1.85 or later | about 2.5 GB with the downloaded crates | compiling the app |
 | [Git](https://git-scm.com) | any | 0.3 GB | getting the code and the model sources |
-| [uv](https://docs.astral.sh/uv/) | 0.5 or later | about 2 GB while exporting (Python 3.12, PyTorch CPU, checkpoints) | converting the models to ONNX, once |
+| [uv](https://docs.astral.sh/uv/) (optional) | 0.5 or later | about 2 GB while exporting (Python 3.12, PyTorch CPU, checkpoints) | only to make the models yourself instead of downloading them |
 | build output (`target\release`) | | 2.6 GB | made by `cargo build --release` |
 
 ### 1. Install the tools
@@ -176,11 +179,21 @@ The first build downloads the Rust crates and ONNX Runtime and compiles the GUI 
 `football-notes.exe` and `DirectML.dll` to `target\release\`. If it stops with
 `link.exe not found`, the C++ build tools from step 1 are missing.
 
-### 3. Make the models
+### 3. Get the models
 
-The model weights are not in the repository: they come from their authors under their own
-licences (see [Licence and credits](#licence-and-credits)). These commands download them
-(about 750 MB) and convert them into `models\`. Run them from the repository folder:
+The model files are not in the repository. The simplest way: run the app, which offers to
+download the converted files (766 MB) from the project's
+[models release](https://github.com/randomcrit2020/football-notes/releases/tag/models-1),
+or from the command line:
+
+```powershell
+.\target\release\football-notes.exe models --download
+```
+
+Or make them yourself from the authors' checkpoints, under their own licences (see
+[Licence and credits](#licence-and-credits)). This needs uv (step 1); these commands download
+the checkpoints (about 750 MB) and convert them into `models\`. Run them from the repository
+folder:
 
 ```powershell
 # Pitch calibration (PnLCalib): models\pnlcalib\
@@ -290,7 +303,8 @@ The app icon (`apps/gui/assets`) is part of football-notes and under the same li
 
 football-notes is free software under the [GNU AGPL v3 or later](LICENSE).
 
-The models are downloaded from their authors and keep their own licences (see `models.toml`):
+The models keep their own licences (see `models.toml`). The app downloads them, converted to
+ONNX, from the [models release](https://github.com/randomcrit2020/football-notes/releases/tag/models-1):
 
 | Model | Use | Licence |
 |---|---|---|

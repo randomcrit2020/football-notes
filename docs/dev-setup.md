@@ -53,6 +53,26 @@ Broadcast footage is copyrighted and git-ignored. Cut local samples from a recor
 ./scripts/cut-samples.ps1
 ```
 
+## The models: downloaded or made
+
+The app's zip has no models. `crates/api/src/fetch.rs` lists the five ONNX files with their
+size and SHA-256 and downloads them from the GitHub release named in `fetch::RELEASE`
+(`models-1`): the GUI offers it on first open (and again from Find the camera, Find players
+or Make clip while any is missing), the CLI with `football-notes models --download`. Each file
+is written as `.part` and takes its name only when its size and hash match; a stopped download
+keeps the finished files. The models are looked for in `models/` here, next to the program or
+above it, then in `%LOCALAPPDATA%\football-notes\models`; a download goes next to the program,
+or to that app-data folder when the program's folder can't be written.
+
+A downloaded folder holds `release.txt`; there a file of the wrong size counts as missing. In a
+folder without it (models made by hand, below) only an absent file does, since the exported
+bytes vary with the PyTorch version.
+
+**New models:** export them, upload the five files to a new release (`models-2`, not marked
+latest), and change `RELEASE` and `FILES` (sizes from `Get-Item`, hashes from `Get-FileHash`).
+Folders with an older `release.txt` then fetch the files whose size changed; a new file that
+happens to keep the old size needs a new name.
+
 ## Pitch calibration models (PnLCalib)
 
 The ONNX files are git-ignored. Build them once (downloads the CC BY 4.0 weights into

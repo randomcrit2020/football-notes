@@ -1956,3 +1956,42 @@ fn a_player_the_tracking_lost_is_joined_back_by_hand() {
     let c = ring_centre(&rt.state, &ring);
     assert!((c[0] - (-10.0 + 0.2 * 45.0)).abs() < 0.2, "on the player again: {c:?}");
 }
+#[test]
+fn without_the_models_the_app_offers_to_download_them() {
+    let dir = tmp("models");
+    let p = project(&dir, "frame");
+    let mut rt = runtime(&dir);
+    assert!(rt.find("models-dialog").is_none());
+    assert_eq!(rt.state.models.missing.len(), 5);
+    // Opening the app with none in place: the dialog, with what it costs and where they go.
+    rt.update(|g, _| crate::models_view::on_start(g));
+    settle(&mut rt);
+    assert!(rt.find("models-download").is_some(), "offered on first open");
+    assert!(rt.find("models-dir").is_some());
+    shot(&mut rt, "models");
+    rt.click("models-later");
+    settle(&mut rt);
+    assert!(rt.find("models-dialog").is_none(), "Not now closes it");
+
+    // A button that needs them offers it again instead of failing.
+    rt.update(|g, _| crate::files::open(g, &p));
+    settle(&mut rt);
+    rt.click("calibrate");
+    settle(&mut rt);
+    assert!(rt.find("models-dialog").is_some(), "Find the camera asks for the models");
+    assert!(rt.state.busy.is_empty() && rt.state.error.is_none());
+    key(&mut rt, Key::Escape, false);
+    settle(&mut rt);
+    assert!(rt.find("models-dialog").is_none(), "Esc closes it");
+
+    // Models put in place by hand are used as they are.
+    for f in football_notes_api::fetch::FILES {
+        let path = dir.join("no-models").join(f.path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"made by hand").unwrap();
+    }
+    rt.click("calibrate");
+    settle(&mut rt);
+    assert!(rt.find("models-dialog").is_none(), "no dialog once they are there");
+    assert!(rt.state.models.missing.is_empty());
+}

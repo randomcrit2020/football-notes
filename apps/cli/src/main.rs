@@ -90,6 +90,16 @@ enum Command {
     },
     /// Print every command with its description and JSON argument schema.
     Schema,
+    /// Whether the AI models are in place; `--download` fetches the missing ones (766 MB the
+    /// first time) from the project's models release, each checked against its SHA-256.
+    Models {
+        /// Download what is missing.
+        #[arg(long)]
+        download: bool,
+        /// The models folder (default: `models` here or next to the program).
+        #[arg(long)]
+        models: Option<PathBuf>,
+    },
     /// Export a gallery: numbered images in gallery order, article.md/article.html and a
     /// contact sheet, into the gallery's export folder.
     ExportGallery {
@@ -214,14 +224,40 @@ impl ModelArgs {
     }
 }
 
-/// `models/` in the current folder, else in a folder above the program (so an MCP client can
-/// start it from anywhere).
+/// The AI models: `models/` here, next to the program or above it (so an MCP client can start it
+/// from anywhere), or where `models --download` put them.
 fn find_models() -> PathBuf {
-    let here = PathBuf::from("models");
-    if here.is_dir() {
-        return here;
+    football_notes_api::fetch::find()
+}
+
+/// `models`: says whether the AI models are in place and, with `download`, fetches what is
+/// missing from the project's models release.
+fn models_command(dir: Option<PathBuf>, download: bool) -> Result<()> {
+    use football_notes_api::fetch;
+    let dir = dir.unwrap_or_else(find_models);
+    let missing = fetch::missing(&dir);
+    if missing.is_empty() {
+        println!("The AI models are in {}.", dir.display());
+        return Ok(());
     }
-    std::env::current_exe().ok().and_then(|exe| exe.ancestors().skip(1).map(|d| d.join("models")).find(|d| d.is_dir())).unwrap_or(here)
+    println!("{} of {} model files missing from {} ({} to download).", missing.len(), fetch::FILES.len(), dir.display(), fetch::megabytes(fetch::bytes(&missing)));
+    if !download {
+        println!("Run `football-notes models --download` to fetch them.");
+        return Ok(());
+    }
+    let start = Instant::now();
+    let mut shown = 0u64;
+    fetch::download(&dir, &missing, &mut |done, total| {
+        if done == total || done - shown >= 25_000_000 {
+            shown = done;
+            eprint!("\r{} of {} ", fetch::megabytes(done), fetch::megabytes(total));
+        }
+        true
+    })
+    .map_err(|e| anyhow::anyhow!(e))?;
+    eprintln!();
+    println!("Downloaded and checked in {:.0} s: the AI models are in {}.", start.elapsed().as_secs_f64(), dir.display());
+    Ok(())
 }
 
 fn shared(config: Config, project: Option<&Path>) -> Result<Shared> {
@@ -314,6 +350,7 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        Command::Models { download, models } => models_command(models, download),
         Command::Schema => {
             let out = serde_json::json!({"about": football_notes_api::INSTRUCTIONS, "commands": football_notes_api::catalog::tools()});
             println!("{}", serde_json::to_string_pretty(&out)?);
@@ -344,7 +381,16 @@ fn main() -> Result<()> {
         Command::Detect { projects, models, no_sam, overlay_dir } => detect::run(App::new(models.config(&cuda_dirs, 0)), &projects, !no_sam, overlay_dir.as_deref()),
         Command::Calibrate { images, models, out_dir, device, no_lines, project_dir } => {
             let providers = providers_for(device, &cuda_dirs);
-            let models = models.unwrap_or_else(|| find_models().join("pnlcalib"));
+            let models = match models {
+                Some(m) => m,
+                None => {
+                    let dir = find_models();
+                    if !football_notes_api::fetch::missing(&dir).is_empty() {
+                        bail!("the AI models aren't downloaded yet: run `football-notes models --download` first");
+                    }
+                    dir.join("pnlcalib")
+                }
+            };
             run_calibrate(&images, &models, out_dir.as_deref(), project_dir.as_deref(), providers, !no_lines)
         }
     }

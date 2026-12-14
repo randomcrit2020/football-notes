@@ -677,7 +677,8 @@ impl App {
                 self.check_unsaved(discard_changes || self.current_entry().is_some())?;
                 let video = absolute(Path::new(&video));
                 let fail = |e: anyhow::Error| failed(format!("{e:#}"));
-                let an = clip::detect(&video, from, to, &self.config.models, self.config.providers, &mut |_| true).map_err(fail)?;
+                self.need_models()?;
+        let an = clip::detect(&video, from, to, &self.config.models, self.config.providers, &mut |_| true).map_err(fail)?;
                 let (data, report) = clip::solve(&video, &an, &mut |_| true).map_err(fail)?;
                 let data_path = clip::data_file(&video, from, to);
                 data.save(&data_path).map_err(fail)?;
@@ -1054,7 +1055,22 @@ impl App {
         Ok(models.rt.as_ref().expect("just made"))
     }
 
+    /// An error saying how to get the AI models, when any is missing.
+    fn need_models(&self) -> Result<(), ApiError> {
+        let missing = crate::fetch::missing(&self.config.models);
+        if missing.is_empty() {
+            return Ok(());
+        }
+        Err(failed(format!(
+            "the AI models aren't downloaded yet ({} missing from {}). The app offers to download them ({}); from the command line: football-notes models --download",
+            missing.len(),
+            self.config.models.display(),
+            crate::fetch::megabytes(crate::fetch::bytes(&missing))
+        )))
+    }
+
     pub(crate) fn calibrate(&mut self, lines: bool) -> Result<Output, ApiError> {
+        self.need_models()?;
         let rgb = image::DynamicImage::ImageRgba8(self.frame()?.clone()).to_rgb8();
         if self.models.calib.is_none() {
             let dir = self.config.models.join("pnlcalib");
@@ -1082,6 +1098,7 @@ impl App {
     }
 
     pub(crate) fn detect_players(&mut self, sam: bool) -> Result<Output, ApiError> {
+        self.need_models()?;
         let rgb = image::DynamicImage::ImageRgba8(self.frame()?.clone()).to_rgb8();
         if self.models.players.is_none() {
             let dir = self.config.models.clone();

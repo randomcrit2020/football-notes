@@ -182,7 +182,7 @@ pub fn on_key(g: &mut Gui, ev: &KeyEvent) -> bool {
     true
 }
 
-fn progress_bar(key: &str, fraction: f64) -> El {
+pub(crate) fn progress_bar(key: &str, fraction: f64) -> El {
     let f = fraction.clamp(0.0, 1.0) as f32;
     row()
         .key(key)
@@ -277,6 +277,9 @@ fn set_end(g: &mut Gui, start: bool) {
 
 /// Makes the chosen clip in the background, then opens it.
 pub fn make(g: &mut Gui) {
+    if g.video.is_some() && g.clip_pick.is_some() && crate::models_view::ask_if_missing(g) {
+        return;
+    }
     let (Some(v), Some(p)) = (&g.video, &g.clip_pick) else { return };
     if g.clip_job.is_some() || p.finding {
         return;

@@ -128,6 +128,8 @@ pub fn tools(g: &Gui) -> El {
 pub fn status_bar(g: &Gui) -> El {
     let left = if let Some(e) = &g.error {
         text(e.clone()).font(rune::TextStyle::new(12.0, 400.0)).color(warn()).truncate()
+    } else if let Some(s) = crate::models_view::status(g) {
+        text(s).font(rune::TextStyle::new(12.0, 400.0)).color(accent()).truncate()
     } else if !g.busy.is_empty() {
         text(format!("Working: {}…", g.busy.join(", ").replace('_', " "))).font(rune::TextStyle::new(12.0, 400.0)).color(accent()).truncate()
     } else if !g.status.is_empty() {

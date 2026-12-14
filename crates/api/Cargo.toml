@@ -22,6 +22,7 @@ rmcp = { version = "3.13", default-features = false, features = ["base64", "serv
 schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = "0.11"
 ureq = { version = "3.6", default-features = false, features = ["native-tls"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-std", "sync", "signal"] }
 

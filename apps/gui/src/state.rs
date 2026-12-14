@@ -53,6 +53,8 @@ pub enum Done {
     VideoFrame { seq: u64, frame: Result<(u64, u32, u32, crate::scrub::Frame), String>, starts: u32 },
     /// From a clip thread (finding a shot, making a clip, exporting one).
     Clip(crate::clip_view::Event),
+    /// From the thread downloading the AI models.
+    Models(crate::models_view::Event),
 }
 
 /// The worker thread (or, in tests, the same thread).
@@ -356,11 +358,14 @@ pub struct Gui {
     pub clip_job: Option<crate::clip_view::Job>,
     /// In a clip: how the selected player's tracking could be fixed (track_candidates).
     pub clip_candidates: Option<crate::clip_view::Candidates>,
+    /// The AI models: whether they are in place, and downloading them.
+    pub models: crate::models_view::Models,
 }
 
 impl Gui {
     pub fn new(app: Shared, threaded: bool) -> Gui {
         let worker = Worker::new(app.clone(), threaded);
+        let models = crate::models_view::Models::new(app.lock().unwrap_or_else(|e| e.into_inner()).config.models.clone());
         let mut g = Gui {
             worker,
             app,
@@ -419,6 +424,7 @@ impl Gui {
             clip_pick: None,
             clip_job: None,
             clip_candidates: None,
+            models,
         };
         g.worker.submit(Job::Refresh);
         g.drain();
@@ -427,6 +433,9 @@ impl Gui {
 
     /// Runs a command on the worker. `after` runs with its result once it succeeds.
     pub fn exec(&mut self, name: &str, args: Value, after: Option<After>) {
+        if matches!(name, "calibrate" | "detect_players") && crate::models_view::ask_if_missing(self) {
+            return;
+        }
         self.busy.push(name.to_string());
         self.worker.submit(Job::Call { name: name.into(), args, after, quiet: false });
         if !self.worker.threaded() {
@@ -532,6 +541,7 @@ impl Gui {
                     }
                 }
                 Done::Clip(e) => crate::clip_view::on_event(self, e),
+                Done::Models(e) => crate::models_view::on_event(self, e),
             }
         }
     }

@@ -4,6 +4,7 @@
 pub mod app;
 pub mod catalog;
 pub mod clip;
+pub mod fetch;
 mod export;
 pub mod fonts;
 pub mod gallery;

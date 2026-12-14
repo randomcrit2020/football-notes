@@ -14,6 +14,7 @@ mod edit;
 mod files;
 mod gallery_view;
 mod match_view;
+mod models_view;
 mod panels;
 mod scrub;
 mod state;
@@ -51,6 +52,7 @@ fn init() -> Gui {
         None => (Arc::new(Mutex::new(App::new(Config { models: PathBuf::from("models"), providers: runtime::default_providers(), preview_width: 0 }))), None),
     };
     let mut g = Gui::new(app, true);
+    models_view::on_start(&mut g);
     if let Some(p) = open {
         files::open(&mut g, &p);
     }
@@ -106,10 +108,11 @@ fn window_title(g: &Gui) -> String {
 }
 
 fn on_key(g: &mut Gui, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if g.name_dialog.is_some() || g.paste.is_some() {
+    if g.name_dialog.is_some() || g.paste.is_some() || g.models.dialog {
         if ev.key == Key::Escape {
             g.name_dialog = None;
             g.paste = None;
+            g.models.dialog = false;
             return true;
         }
         return false;
@@ -238,6 +241,7 @@ fn view(g: &Gui, _cx: &mut Cx<Gui>) -> El {
         .child(body)
         .child(panels::status_bar(g))
         .children(panels::name_dialog(g, &k))
+        .children(models_view::dialog(g, &k))
         .children(match_view::paste_dialog(g, &k));
     rune_kit::root(root, Vec::<El>::new())
 }
@@ -270,13 +274,9 @@ fn parse_args() -> Args {
     a
 }
 
-/// `models/` in the current folder, else in a folder above the program.
+/// The AI models: `models/` here, next to the program or above it, or where a download put them.
 fn find_models() -> PathBuf {
-    let here = PathBuf::from("models");
-    if here.is_dir() {
-        return here;
-    }
-    std::env::current_exe().ok().and_then(|exe| exe.ancestors().skip(1).map(|d| d.join("models")).find(|d| d.is_dir())).unwrap_or(here)
+    football_notes_api::fetch::find()
 }
 
 fn main() {
