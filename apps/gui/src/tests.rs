@@ -103,6 +103,15 @@ fn drag(rt: &mut Runtime<Gui>, from: [f64; 2], to: [f64; 2]) {
     settle(rt);
 }
 
+/// Holds modifier keys (Shift, Ctrl) for what follows; `Mods::default()` lets go.
+fn hold(rt: &mut Runtime<Gui>, mods: Mods) {
+    rt.physical_input(rune::PhysicalInput::Modifiers(mods));
+}
+
+fn ctrl() -> Mods {
+    Mods { ctrl: true, cmd: true, ..Mods::default() }
+}
+
 fn click_at(rt: &mut Runtime<Gui>, p: [f64; 2]) {
     let a = at(rt, p);
     rt.pointer_down(a.0, a.1);
@@ -554,6 +563,10 @@ fn zooming_panning_and_locking_the_view() {
     settle(&mut rt);
     assert!((rt.state.zoom - 1.5625).abs() < 1e-4, "{}", rt.state.zoom);
     let before = ViewMap::new(&rt.state).origin;
+    // A plain drag on empty grass draws a selection box; Ctrl-drag pans.
+    drag(&mut rt, [700.0, 300.0], [600.0, 280.0]);
+    assert_eq!(ViewMap::new(&rt.state).origin, before, "a selection box, not a pan");
+    hold(&mut rt, ctrl());
     drag(&mut rt, [700.0, 300.0], [600.0, 280.0]);
     let after = ViewMap::new(&rt.state).origin;
     assert!(after[0] < before[0] - 20.0, "panned: {before:?} -> {after:?}");
@@ -564,12 +577,13 @@ fn zooming_panning_and_locking_the_view() {
     assert!(inside(&rt));
     assert!(ViewMap::new(&rt.state).origin[0].abs() < 0.5, "left edge at the view's left edge");
 
-    // Locked: dragging empty space no longer moves it; the buttons and keys still work.
+    // Locked: Ctrl-drag no longer moves it; the buttons and keys still work.
     key(&mut rt, Key::Text("l".into()), false);
     assert!(rt.state.view_locked);
     let o = ViewMap::new(&rt.state).origin;
     drag(&mut rt, [700.0, 300.0], [500.0, 200.0]);
     assert_eq!(ViewMap::new(&rt.state).origin, o, "locked");
+    hold(&mut rt, Mods::default());
     key(&mut rt, Key::Command('1'), true);
     assert!((ViewMap::new(&rt.state).scale - 1.0).abs() < 1e-3, "1:1");
     shot(&mut rt, "view-zoomed");
@@ -1260,6 +1274,128 @@ fn every_player_shows_a_tag_to_pick_from() {
     key(&mut rt, Key::Text("c".into()), false);
     settle(&mut rt);
     assert!(rt.state.show_ids && none(&rt), "not in the Camera tool");
+}
+
+#[test]
+fn lines_zone_shapes_box_selection_and_joining_links() {
+    use football_notes_core::annotation::{Shape, ZoneKind};
+    let dir = tmp("shapes");
+    let p = drawn_pitch(&dir, "pitch");
+    let mut rt = runtime(&dir);
+    rt.update(|g, _| crate::files::open(g, &p));
+    settle(&mut rt);
+    let feet = |rt: &Runtime<Gui>, id: &str| rt.state.doc.detection(id).unwrap().foot;
+    let pitch = |id: &str| SHOT_PLAYERS.iter().find(|x| x.0 == id).unwrap().1;
+    let near = |a: [f64; 2], b: [f64; 2]| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt() < 0.05;
+    let last = |rt: &Runtime<Gui>| rt.state.doc.annotations.last().unwrap().clone();
+
+    // Line (N): straight, no head, its ends on the players.
+    key(&mut rt, Key::Text("n".into()), false);
+    assert_eq!(rt.state.tool, crate::edit::Tool::Line);
+    let (a, b) = (feet(&rt, "p1"), feet(&rt, "p7"));
+    drag(&mut rt, [a[0], a[1] - 5.0], [b[0], b[1] - 5.0]);
+    let Shape::Arrow(l) = last(&rt).shape else { panic!("a line is a headless arrow") };
+    assert!(l.head.length == 0.0 && near(l.start, pitch("p1")) && near(l.end, pitch("p7")), "{l:?}");
+    assert!(crate::panels::describe_drawing(&rt.state, &last(&rt)).starts_with("Line, "));
+
+    // Freehand with Shift held: a straight stroke.
+    key(&mut rt, Key::Text("f".into()), false);
+    hold(&mut rt, Mods { shift: true, ..Mods::default() });
+    drag(&mut rt, [1200.0, 720.0], [1400.0, 800.0]);
+    hold(&mut rt, Mods::default());
+    let Shape::Freehand(fh) = last(&rt).shape else { panic!("freehand") };
+    assert_eq!(fh.points.len(), 2, "straight: just its two ends");
+
+    // Zone shapes: one drag between opposite corners.
+    key(&mut rt, Key::Text("z".into()), false);
+    assert!(rt.find("zone-shapes").is_some(), "the shape choices show under Zone");
+    rt.click("zone-rectangle");
+    drag(&mut rt, [200.0, 720.0], [500.0, 860.0]);
+    let Shape::Zone(z) = last(&rt).shape else { panic!("zone") };
+    assert_eq!((z.kind, z.points.len()), (ZoneKind::Rectangle, 2));
+    rt.click("zone-circle");
+    drag(&mut rt, [700.0, 720.0], [900.0, 860.0]);
+    let Shape::Zone(c) = last(&rt).shape else { panic!("zone") };
+    let (w, h) = ((c.points[1][0] - c.points[0][0]).abs(), (c.points[1][1] - c.points[0][1]).abs());
+    assert!(c.kind == ZoneKind::Ellipse && (w - h).abs() < 0.02, "a circle in metres: {w} x {h}");
+    assert!(crate::panels::describe_drawing(&rt.state, &last(&rt)).starts_with("Circle zone"));
+    key(&mut rt, Key::Text("v".into()), false);
+    key(&mut rt, Key::Text("z".into()), false);
+    assert_eq!(rt.state.tool, crate::edit::Tool::Zone(crate::edit::ZoneShape::Circle), "Z remembers the shape");
+    shot(&mut rt, "shapes");
+
+    // Two links; dragging one's end onto the other's end joins them.
+    key(&mut rt, Key::Text("k".into()), false);
+    for id in ["p2", "p4"] {
+        let at = feet(&rt, id);
+        click_at(&mut rt, at);
+    }
+    key(&mut rt, Key::Enter, false);
+    settle(&mut rt);
+    for id in ["p6", "p5"] {
+        let at = feet(&rt, id);
+        click_at(&mut rt, at);
+    }
+    key(&mut rt, Key::Enter, false);
+    settle(&mut rt);
+    let links = |rt: &Runtime<Gui>| rt.state.doc.annotations.iter().filter(|a| matches!(a.shape, Shape::Link(_))).count();
+    assert_eq!(links(&rt), 2);
+    key(&mut rt, Key::Text("v".into()), false);
+    let link_b = last(&rt).id;
+    rt.update(|g, _| g.select(Some(link_b.clone())));
+    settle(&mut rt);
+    let (from, to) = (feet(&rt, "p6"), feet(&rt, "p4"));
+    drag(&mut rt, from, to);
+    settle(&mut rt);
+    assert_eq!(links(&rt), 1, "joined: {:?}", rt.state.error);
+    let joined = rt.state.doc.annotations.iter().find(|a| matches!(a.shape, Shape::Link(_))).unwrap().clone();
+    let Shape::Link(j) = &joined.shape else { unreachable!() };
+    assert_eq!(j.points.len(), 3, "p2, p4 (once), p5: {:?}", j.points);
+    assert_eq!(rt.state.selected.as_deref(), Some(joined.id.as_str()));
+    key(&mut rt, Key::Command('z'), true);
+    settle(&mut rt);
+    assert_eq!(links(&rt), 2, "Ctrl+Z splits them again");
+
+    // A selection box around both links: several selected; join them from the inspector.
+    let (l0, l1) = (feet(&rt, "p2"), feet(&rt, "p5"));
+    let (x0, x1) = (l0[0].min(l1[0]).min(feet(&rt, "p6")[0]) - 30.0, l0[0].max(l1[0]).max(feet(&rt, "p6")[0]) + 30.0);
+    let (y0, y1) = (l0[1].min(l1[1]).min(feet(&rt, "p6")[1]) - 30.0, l0[1].max(l1[1]).max(feet(&rt, "p6")[1]) + 30.0);
+    drag(&mut rt, [x0, y0], [x1, y1]);
+    assert_eq!(rt.state.multi.len(), 2, "both links: {:?}", rt.state.multi);
+    assert!(rt.find("join-links").is_some());
+    shot(&mut rt, "box-selected");
+    rt.click("join-links");
+    settle(&mut rt);
+    assert_eq!(links(&rt), 1);
+
+    // Box around everything, Delete: all gone in one step; Ctrl+Z brings them all back.
+    let n = rt.state.doc.annotations.len();
+    drag(&mut rt, [5.0, 5.0], [1595.0, 895.0]);
+    assert_eq!(rt.state.multi.len(), n);
+    key(&mut rt, Key::Delete, false);
+    settle(&mut rt);
+    assert!(rt.state.doc.annotations.is_empty());
+    key(&mut rt, Key::Command('z'), true);
+    settle(&mut rt);
+    assert_eq!(rt.state.doc.annotations.len(), n);
+
+    // Shift-click adds and removes; dragging one of several moves them all.
+    let ids: Vec<String> = rt.state.doc.annotations.iter().map(|a| a.id.clone()).collect();
+    rt.update(|g, _| g.select(Some(ids[0].clone())));
+    let zone_px = [350.0, 790.0];
+    hold(&mut rt, Mods { shift: true, ..Mods::default() });
+    click_at(&mut rt, zone_px);
+    hold(&mut rt, Mods::default());
+    assert_eq!(rt.state.multi.len(), 2, "the line and the rectangle");
+    let before: Vec<_> = rt.state.multi.iter().map(|id| crate::edit::points(rt.state.doc.annotation(id).unwrap())[0]).collect();
+    drag(&mut rt, zone_px, [zone_px[0] + 60.0, zone_px[1] - 20.0]);
+    settle(&mut rt);
+    let after: Vec<_> = rt.state.multi.iter().map(|id| crate::edit::points(rt.state.doc.annotation(id).unwrap())[0]).collect();
+    assert!(before.iter().zip(&after).all(|(b, a)| !near(*b, *a)), "both moved: {before:?} -> {after:?}");
+    hold(&mut rt, Mods { shift: true, ..Mods::default() });
+    click_at(&mut rt, [zone_px[0] + 60.0, zone_px[1] - 20.0]);
+    hold(&mut rt, Mods::default());
+    assert!(rt.state.multi.is_empty() && rt.state.selected.is_some(), "one left: back to a single selection");
 }
 
 // ---------------------------------------------------------------------------------------------

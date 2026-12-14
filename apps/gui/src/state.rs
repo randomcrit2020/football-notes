@@ -180,8 +180,13 @@ pub enum Gesture {
     Handle { original: Annotation, handle: Handle, current: Annotation },
     /// Dragging the selected drawing as a whole.
     Move { original: Annotation, from: Px, current: Annotation },
+    /// Dragging several selected drawings together.
+    MoveMany { originals: Vec<Annotation>, from: Px, current: Vec<Annotation> },
     /// Panning the view (viewport points).
     Pan { start: [f32; 2], pan: [f32; 2] },
+    /// Select tool: a selection box from `from` to `at` (frame pixels); Shift adds to the
+    /// selection.
+    Box { from: Px, at: Px, add: bool },
     /// Camera tool: dragging a keypoint, a detected line end, a pin or a pitch marking.
     Camera { grab: crate::camera_view::Grab, from: Px, at: Px, moved: bool },
 }
@@ -284,6 +289,13 @@ pub struct Gui {
     pub mode: Mode,
     pub tool: Tool,
     pub selected: Option<String>,
+    /// `drain` is applying results (commands started meanwhile wait for its next round).
+    draining: bool,
+    /// Several drawings selected together (a selection box, Shift-click); `selected` is then
+    /// empty. Delete, copy, hide and joining links work on all of them.
+    pub multi: Vec<String>,
+    /// The shape the Zone tool draws (Z remembers it).
+    pub zone_shape: crate::edit::ZoneShape,
     pub selected_player: Option<String>,
     pub gesture: Option<Gesture>,
     /// The drawing being made or dragged, flattened to frame pixels.
@@ -351,6 +363,9 @@ impl Gui {
             mode: Mode::Editor,
             tool: Tool::Select,
             selected: None,
+            draining: false,
+            multi: Vec::new(),
+            zone_shape: crate::edit::ZoneShape::Corners,
             selected_player: None,
             gesture: None,
             preview: Vec::new(),
@@ -417,10 +432,29 @@ impl Gui {
         }
     }
 
-    /// Applies finished work; true when anything changed.
+    /// Applies finished work in the order it finished; true when anything changed. A command
+    /// started from an `After` is applied after the rest of the batch that ran it (without a
+    /// worker thread it finishes at once: applying it inside the batch would let the batch's
+    /// older snapshot overwrite it).
     pub fn drain(&mut self) -> bool {
-        let done = self.worker.take();
-        let any = !done.is_empty();
+        if self.draining {
+            return false;
+        }
+        self.draining = true;
+        let mut any = false;
+        loop {
+            let done = self.worker.take();
+            if done.is_empty() {
+                break;
+            }
+            any = true;
+            self.apply_done(done);
+        }
+        self.draining = false;
+        any
+    }
+
+    fn apply_done(&mut self, done: Vec<Done>) {
         for d in done {
             match d {
                 Done::Call { name, result, after, quiet } => {
@@ -469,7 +503,6 @@ impl Gui {
                 }
             }
         }
-        any
     }
 
     fn apply(&mut self, s: Snapshot) {
@@ -521,6 +554,11 @@ impl Gui {
         }
     }
 
+    /// Every selected drawing's id: the several selected together, or the one.
+    pub fn selection(&self) -> Vec<String> {
+        if self.multi.is_empty() { self.selected.iter().cloned().collect() } else { self.multi.clone() }
+    }
+
     pub fn selected_annotation(&self) -> Option<&Annotation> {
         self.selected.as_ref().and_then(|id| self.doc.annotation(id))
     }
@@ -567,6 +605,7 @@ impl Gui {
 
     pub fn select(&mut self, id: Option<String>) {
         self.selected = id;
+        self.multi.clear();
         self.sync_label_text();
     }
 

@@ -221,8 +221,8 @@ Open (or drop on the window) a frame, a project, a gallery or a video. `--api PO
 the HTTP API and MCP (`/mcp`) on the open project, so an agent can work in the window while you
 watch; its changes show up straight away. `--models` and `--device` work as in the CLI.
 
-- **Editor:** tools on the left (V select, R ring, P pass, A run, W dribble, Z zone, K link,
-  D distance, T label, S spotlight, F freehand, C camera), inspector on the right. Drawings snap
+- **Editor:** tools on the left (V select, R ring, P pass, A run, W dribble, N line, Z zone,
+  K link, D distance, T label, S spotlight, F freehand, C camera), inspector on the right. Drawings snap
   to a player's feet, are placed on the pitch when the camera is known, and can be dragged by
   their handles or moved whole. Click a player to change their team or give them a ring or a
   name. Ctrl+Z / Ctrl+Y (the arrows in the top bar), Delete, Ctrl+S, Ctrl+O, Ctrl+E export.
@@ -242,6 +242,17 @@ watch; its changes show up straight away. `--models` and `--device` work as in t
   (hovering shows it first); drag its dots to adjust. A label placed or dragged onto a ring, or
   onto a ringed player, points at the ring's centre and its line starts at the ring's edge;
   moving or resizing the ring takes its label along (one undo step).
+- **Selecting several:** in the Select tool, drag a box on empty space (drawings wholly inside
+  it, or those it touches if none is), Shift-click to add or remove one, Ctrl+A for all.
+  Delete, copy, duplicate and hide then work on all of them, dragging one moves them all, and
+  the right panel lists them. Ctrl-drag (or Shift+wheel, or a trackpad) pans.
+- **Lines and shapes:** N draws a straight line between two points (ends snap to players);
+  Shift while drawing freehand makes the stroke straight. The Zone tool draws corner by corner
+  by default; Rectangle, Ellipse and Circle under its button draw in one drag between opposite
+  corners (on the pitch, sides along the touchline; a circle is round in metres).
+- **Joining links:** drag a link's end onto another link's end and let go: they become one
+  link (Ctrl+Z splits them again). Or select both and "Join into one link". API: `join_links`;
+  `delete_annotations` deletes several in one undo step.
 - **Copy and paste:** Ctrl+C / Ctrl+V (also into another picture of a gallery: pitch drawings
   land on the same place on the pitch), Ctrl+D duplicates, right-click empty space to paste
   there.
@@ -257,7 +268,7 @@ watch; its changes show up straight away. `--models` and `--device` work as in t
   not drawn or exported).
 - **View:** the bar at the bottom left zooms out/in, fits (Ctrl+0), shows actual pixels (Ctrl+1),
   shows every player's id tag (I) and locks the view (L). Mouse wheel zooms at the pointer, a trackpad scrolls and pinches,
-  Shift+wheel pans sideways, dragging empty space pans. The picture always stays in the window.
+  Shift+wheel pans sideways, Ctrl-drag pans. The picture always stays in the window.
   Locked, dragging and the wheel leave the view alone, so drawing never moves it by accident.
 - **Camera (C):** how the camera fits the pitch. Yellow lines are the pitch markings where the
   camera puts them; dots are the keypoints the pitch model found (green on the mark, orange a few

@@ -108,6 +108,12 @@ fn on_key(g: &mut Gui, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Command('s') => files::save(g),
         Key::Command('o') => files::open_dialog(tx),
         Key::Command('e') => files::export(g, tx),
+        Key::Command('c') if g.mode == Mode::Editor && !g.multi.is_empty() => context_menu::many_action(g, "copy"),
+        Key::Command('d') if g.mode == Mode::Editor && !g.multi.is_empty() => context_menu::many_action(g, "duplicate"),
+        Key::Command('a') if g.mode == Mode::Editor && g.has_picture() => {
+            let ids: Vec<String> = g.doc.annotations.iter().filter(|a| !a.hidden).map(|a| a.id.clone()).collect();
+            viewport::set_selection(g, ids);
+        }
         Key::Command('c') if g.mode == Mode::Editor => match g.selected.clone() {
             Some(id) => context_menu::copy(g, &id),
             None => return false,
@@ -155,7 +161,7 @@ fn on_key(g: &mut Gui, ev: &KeyEvent, tx: &mut Tx) -> bool {
             match edit::Tool::ALL.into_iter().find(|tool| tool.key() == t) {
                 Some(tool) => {
                     g.cancel();
-                    g.tool = tool;
+                    g.tool = if matches!(tool, edit::Tool::Zone(_)) { edit::Tool::Zone(g.zone_shape) } else { tool };
                 }
                 None => return false,
             }

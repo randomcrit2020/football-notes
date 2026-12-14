@@ -302,7 +302,7 @@ impl Ctx<'_> {
     }
 
     fn zone(&self, z: &annotation::Zone) -> Result<Vec<Prim>, String> {
-        let pts: Vec<V2> = z.points.iter().copied().map(v).collect();
+        let pts: Vec<V2> = z.outline().into_iter().map(v).collect();
         let poly = self.polygon(&pts).ok_or("zone is outside the camera view")?;
         let mut out = vec![Prim::Fill { contours: vec![poly], color: self.st.fill.unwrap_or(self.st.color.faded(0.28)), fade: None, blur: 0.0 }];
         if self.st.width > 0.0 {

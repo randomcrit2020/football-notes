@@ -20,6 +20,12 @@ pub enum Command {
     ReplaceAnnotation { annotation: Annotation },
     /// Deletes one drawing.
     DeleteAnnotation { id: String },
+    /// Deletes several drawings, as one undo step.
+    DeleteAnnotations { ids: Vec<String> },
+    /// Joins links into one, as one undo step: the first keeps its id and style and gains the
+    /// others' points, each attached by its nearest end (a shared end, such as the same player,
+    /// appears once). The others are deleted. Returns the joined link's id.
+    JoinLinks { ids: Vec<String> },
     /// Moves a drawing in the painting order (0 is painted first) within its layer list.
     ReorderAnnotation { id: String, index: usize },
     /// Deletes every drawing.
@@ -318,6 +324,21 @@ impl Session {
                 self.doc.annotations.remove(i);
                 Ok(Response::Ok)
             }
+            Command::DeleteAnnotations { ids } => {
+                for id in &ids {
+                    self.index_of(id)?;
+                }
+                self.doc.annotations.retain(|a| !ids.contains(&a.id));
+                Ok(Response::Ok)
+            }
+            Command::JoinLinks { ids } => {
+                let joined = self.joined_links(&ids)?;
+                let id = joined.id.clone();
+                let i = self.index_of(&id)?;
+                self.doc.annotations[i] = joined;
+                self.doc.annotations.retain(|a| a.id == id || !ids.contains(&a.id));
+                Ok(Response::Id { id })
+            }
             Command::ReorderAnnotation { id, index } => {
                 let i = self.index_of(&id)?;
                 let a = self.doc.annotations.remove(i);
@@ -497,6 +518,64 @@ pub fn merge_patch(target: &mut Value, patch: &Value) {
     }
 }
 
+impl Session {
+    /// The first of `ids` with every other link's points attached, nearest ends first.
+    fn joined_links(&self, ids: &[String]) -> Result<Annotation, CommandError> {
+        use crate::annotation::Shape;
+        if ids.len() < 2 {
+            return Err(CommandError::Invalid("join_links needs at least two links".into()));
+        }
+        let mut links = Vec::new();
+        for id in ids {
+            let a = &self.doc.annotations[self.index_of(id)?];
+            let Shape::Link(l) = &a.shape else { return Err(CommandError::Invalid(format!("{id} is a {}, not a link", a.shape.type_name()))) };
+            links.push((a, l.points.clone()));
+        }
+        let first = links[0].0;
+        if links.iter().any(|(a, _)| a.space != first.space) {
+            return Err(CommandError::Invalid("links on the pitch and on the screen cannot be joined".into()));
+        }
+        // Ends closer than this are the same place (the same player's feet, give or take).
+        let same = if first.space == crate::annotation::Space::Pitch { 0.75 } else { 12.0 };
+        let d = |p: [f64; 2], q: [f64; 2]| ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2)).sqrt();
+        let mut chain = links[0].1.clone();
+        let mut rest: Vec<Vec<[f64; 2]>> = links[1..].iter().map(|(_, p)| p.clone()).collect();
+        while !rest.is_empty() {
+            // The link and the pair of ends that are closest: (index, at chain end?, flip it?).
+            let (head, tail) = (chain[0], *chain.last().expect("links have points"));
+            let mut best = (f64::MAX, 0, true, false);
+            for (i, p) in rest.iter().enumerate() {
+                let (s, e) = (p[0], *p.last().expect("links have points"));
+                for (gap, at_end, flip) in [(d(tail, s), true, false), (d(tail, e), true, true), (d(head, e), false, false), (d(head, s), false, true)] {
+                    if gap < best.0 {
+                        best = (gap, i, at_end, flip);
+                    }
+                }
+            }
+            let (gap, i, at_end, flip) = best;
+            let mut p = rest.remove(i);
+            if flip {
+                p.reverse();
+            }
+            if at_end {
+                if gap <= same {
+                    p.remove(0);
+                }
+                chain.extend(p);
+            } else {
+                if gap <= same {
+                    p.pop();
+                }
+                p.extend(chain);
+                chain = p;
+            }
+        }
+        let mut out = first.clone();
+        out.shape = Shape::Link(crate::annotation::Link { points: chain, dashed: matches!(&first.shape, Shape::Link(l) if l.dashed) });
+        Ok(out)
+    }
+}
+
 fn validate(a: &Annotation) -> Result<(), CommandError> {
     use crate::annotation::Shape;
     let finite = |p: &[f64; 2]| p[0].is_finite() && p[1].is_finite();
@@ -512,7 +591,8 @@ fn validate(a: &Annotation) -> Result<(), CommandError> {
             }
         }
         Shape::Ellipse(x) if !(finite(&x.center) && x.radius > 0.0) => return bad("needs a centre and a positive radius"),
-        Shape::Zone(x) if !ok_points(&x.points, 3) => return bad("needs at least three points"),
+        Shape::Zone(x) if x.kind == crate::annotation::ZoneKind::Polygon && !ok_points(&x.points, 3) => return bad("needs at least three points"),
+        Shape::Zone(x) if x.kind != crate::annotation::ZoneKind::Polygon && !ok_points(&x.points, 2) => return bad("a rectangle or ellipse needs two opposite corners"),
         Shape::Link(x) if !ok_points(&x.points, 2) => return bad("needs at least two points"),
         Shape::Freehand(x) if !ok_points(&x.points, 2) => return bad("needs at least two points"),
         Shape::Spotlight(x) if x.holes.is_empty() => return bad("needs at least one hole"),
@@ -612,5 +692,53 @@ mod tests {
         assert!(matches!(c, Command::UpdateAnnotation { .. }));
         let r = serde_json::to_value(Response::Id { id: "a1".into() }).unwrap();
         assert_eq!(r, json!({"result": "id", "id": "a1"}));
+    }
+    #[test]
+    fn deleting_several_and_joining_links_are_one_undo_step_each() {
+        use crate::annotation::{Link, Shape, Space};
+        use crate::style::Style;
+        let link = |id: &str, pts: Vec<[f64; 2]>| Annotation {
+            id: id.into(),
+            layer: Default::default(),
+            space: Space::Pitch,
+            hidden: false,
+            style: Style::default(),
+            shape: Shape::Link(Link { points: pts, dashed: false }),
+        };
+        let mut s = Session::default();
+        // A 3-player link, and a 2-player one that starts (give or take) where the first ends,
+        // drawn the other way round.
+        s.dispatch(Command::AddAnnotation { annotation: link("a", vec![[0.0, 0.0], [5.0, 0.0], [10.0, 0.0]]) }).unwrap();
+        s.dispatch(Command::AddAnnotation { annotation: link("b", vec![[10.0, 8.0], [10.3, 0.2]]) }).unwrap();
+        s.dispatch(Command::AddAnnotation { annotation: link("c", vec![[-5.0, 0.0], [-9.0, 0.0]]) }).unwrap();
+        let r = s.dispatch(Command::JoinLinks { ids: vec!["a".into(), "b".into(), "c".into()] }).unwrap();
+        assert_eq!(r, Response::Id { id: "a".into() });
+        assert_eq!(s.doc.annotations.len(), 1);
+        let Shape::Link(l) = &s.doc.annotations[0].shape else { panic!("a link") };
+        // c joins at a's start (a 5 m gap: a new segment), b at its end (the shared player once).
+        assert_eq!(l.points, vec![[-9.0, 0.0], [-5.0, 0.0], [0.0, 0.0], [5.0, 0.0], [10.0, 0.0], [10.0, 8.0]]);
+        s.dispatch(Command::Undo).unwrap();
+        assert_eq!(s.doc.annotations.len(), 3, "one undo brings all three back");
+        assert!(s.dispatch(Command::JoinLinks { ids: vec!["a".into()] }).is_err());
+        s.dispatch(Command::DeleteAnnotations { ids: vec!["a".into(), "c".into()] }).unwrap();
+        assert_eq!(s.doc.annotations.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["b"]);
+        assert!(s.dispatch(Command::DeleteAnnotations { ids: vec!["b".into(), "nope".into()] }).is_err(), "all or nothing");
+        assert_eq!(s.doc.annotations.len(), 1);
+        s.dispatch(Command::Undo).unwrap();
+        assert_eq!(s.doc.annotations.len(), 3);
+    }
+
+    #[test]
+    fn rectangle_and_ellipse_zones_from_two_corners() {
+        use crate::annotation::{Zone, ZoneKind};
+        let r = Zone { points: vec![[0.0, 0.0], [20.0, 10.0]], kind: ZoneKind::Rectangle };
+        assert_eq!(r.outline(), vec![[0.0, 0.0], [20.0, 0.0], [20.0, 10.0], [0.0, 10.0]]);
+        let e = Zone { points: vec![[0.0, 0.0], [20.0, 10.0]], kind: ZoneKind::Ellipse };
+        let o = e.outline();
+        assert!(o.len() > 40 && o.iter().all(|p| (((p[0] - 10.0) / 10.0).powi(2) + ((p[1] - 5.0) / 5.0).powi(2) - 1.0).abs() < 1e-9));
+        // Polygons are unchanged, and saved files without a kind are polygons.
+        let z: Zone = serde_json::from_str(r#"{"points": [[0,0],[1,0],[0,1]]}"#).unwrap();
+        assert_eq!(z.kind, ZoneKind::Polygon);
+        assert!(!serde_json::to_string(&z).unwrap().contains("kind"));
     }
 }

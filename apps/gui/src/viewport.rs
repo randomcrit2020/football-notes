@@ -122,6 +122,26 @@ fn overlay(g: &Gui, m: &ViewMap) -> Shape {
             s = s.line(v, v, 9.0, LineCap::Round, accent());
         }
     }
+    // Several selected: an outline each.
+    let outline = |s: Shape, b: [f64; 4], a: f32| {
+        let p0 = m.to_view([b[0] - 4.0, b[1] - 4.0]);
+        let p1 = m.to_view([b[2] + 4.0, b[3] + 4.0]);
+        s.stroke(vec![p0, [p1[0], p0[1]], p1, [p0[0], p1[1]], p0], 1.0, Color { a, ..accent() })
+    };
+    if !matches!(g.gesture, Some(Gesture::MoveMany { .. })) {
+        for id in &g.multi {
+            if let Some(b) = g.groups.iter().find(|x| &x.id == id).and_then(hit::bounds) {
+                s = outline(s, b, 0.85);
+            }
+        }
+    }
+    if let Some(Gesture::Box { from, at, .. }) = &g.gesture {
+        let (p0, p1) = (m.to_view(*from), m.to_view(*at));
+        let rect = vec![p0, [p1[0], p0[1]], p1, [p0[0], p1[1]]];
+        let mut closed = rect.clone();
+        closed.push(p0);
+        s = s.fill(rect, Color { a: 0.10, ..accent() }).stroke(closed, 1.0, Color { a: 0.9, ..accent() });
+    }
     // Selection: outline and handles.
     if g.gesture.is_none()
         && let Some(a) = g.selected_annotation()
@@ -260,20 +280,22 @@ pub fn refresh_draft(g: &mut Gui, tool: Tool, points: &[edit::Px]) {
     };
 }
 
-fn on_drag(g: &mut Gui, d: &mut Drag, _tx: &mut Tx) {
+fn on_drag(g: &mut Gui, d: &mut Drag, tx: &mut Tx) {
     if !g.has_picture() {
         return;
     }
     let m = ViewMap::new(g);
     let p = m.to_frame([d.x, d.y]);
     match d.phase {
-        Phase::Down => down(g, &m, p, [d.x, d.y], d.clicks),
-        Phase::Move => drag_to(g, p, [d.x, d.y]),
+        // The keys held when the button went down decide the gesture (Shift, Ctrl); Shift held
+        // later still straightens a freehand stroke.
+        Phase::Down => down(g, &m, p, [d.x, d.y], d.clicks, d.press_mods()),
+        Phase::Move => drag_to(g, p, [d.x, d.y], tx.mods()),
         Phase::Up => up(g, p),
     }
 }
 
-fn down(g: &mut Gui, m: &ViewMap, p: edit::Px, view: [f32; 2], clicks: u32) {
+fn down(g: &mut Gui, m: &ViewMap, p: edit::Px, view: [f32; 2], clicks: u32, mods: rune::Mods) {
     g.error = None;
     if g.ghost {
         g.preview.clear();
@@ -288,21 +310,38 @@ fn down(g: &mut Gui, m: &ViewMap, p: edit::Px, view: [f32; 2], clicks: u32) {
             }
             let hit = hit::hit_test(g.groups.iter(), nalgebra::Point2::new(p[0], p[1]), grab).map(str::to_string);
             match hit.and_then(|id| g.doc.annotation(&id).cloned()) {
+                Some(a) if mods.shift => {
+                    // Shift-click adds a drawing to the selection, or takes it out.
+                    let mut ids = g.selection();
+                    match ids.iter().position(|x| *x == a.id) {
+                        Some(i) => {
+                            ids.remove(i);
+                        }
+                        None => ids.push(a.id.clone()),
+                    }
+                    set_selection(g, ids);
+                }
                 Some(a) if clicks >= 2 && matches!(a.shape, football_notes_core::annotation::Shape::Label(_)) => {
                     crate::context_menu::rename(g, &a.id);
+                }
+                Some(a) if g.multi.contains(&a.id) => {
+                    // Dragging one of several selected drawings moves them all.
+                    let originals: Vec<Annotation> = g.multi.iter().filter_map(|id| g.doc.annotation(id).cloned()).collect();
+                    g.gesture = Some(Gesture::MoveMany { current: originals.clone(), originals, from: p });
                 }
                 Some(a) => {
                     g.select(Some(a.id.clone()));
                     g.selected_player = None;
                     g.gesture = Some(Gesture::Move { current: a.clone(), original: a, from: p });
                 }
-                None => {
-                    // A player? Select them; otherwise pan.
-                    let player = edit::Mapping::new(&g.doc).player_at(p).map(|d| d.id.clone());
-                    g.select(None);
-                    g.selected_player = player;
+                None if mods.cmd || mods.ctrl => {
+                    // Ctrl-drag pans.
                     g.clamp_pan();
                     g.gesture = (!g.view_locked).then_some(Gesture::Pan { start: view, pan: g.pan });
+                }
+                None => {
+                    // A selection box; a click without dragging selects the player under it.
+                    g.gesture = Some(Gesture::Box { from: p, at: p, add: mods.shift });
                 }
             }
         }
@@ -371,14 +410,18 @@ fn show_moving(g: &mut Gui, original: &Annotation, a: &Annotation) {
     g.preview = prims;
 }
 
-fn drag_to(g: &mut Gui, p: edit::Px, view: [f32; 2]) {
+fn drag_to(g: &mut Gui, p: edit::Px, view: [f32; 2], mods: rune::Mods) {
     let Some(gesture) = g.gesture.clone() else { return };
     match gesture {
         Gesture::Draw { tool, mut points } => {
             if tool.is_multi_click() {
                 return;
             }
-            if tool == Tool::Freehand {
+            if tool == Tool::Freehand && mods.shift {
+                // Shift: a straight stroke from where it started.
+                points.truncate(1);
+                points.push(p);
+            } else if tool == Tool::Freehand {
                 points.push(p);
             } else {
                 *points.last_mut().expect("starts with two") = p;
@@ -387,11 +430,25 @@ fn drag_to(g: &mut Gui, p: edit::Px, view: [f32; 2]) {
             g.gesture = Some(Gesture::Draw { tool, points });
         }
         Gesture::Handle { original, handle, .. } => {
-            if let Some(a) = edit::move_handle(&original, handle, p, &g.doc) {
+            // A link's end snaps onto another link's end: released there, they join.
+            let target = link_end_target(g, &original, handle, p);
+            let at = target.as_ref().map(|t| t.1).unwrap_or(p);
+            if let Some(a) = edit::move_handle(&original, handle, at, &g.doc) {
                 show_moving(g, &original, &a);
                 g.gesture = Some(Gesture::Handle { original, handle, current: a });
             }
+            if target.is_some() {
+                g.status = "Release to join the two links into one".into();
+            }
         }
+        Gesture::MoveMany { originals, from, .. } => {
+            let moved: Vec<Annotation> = originals.iter().filter_map(|a| edit::translate(a, from, p, &g.doc)).collect();
+            if moved.len() == originals.len() {
+                g.preview = moved.iter().flat_map(|a| g.flatten(a)).collect();
+                g.gesture = Some(Gesture::MoveMany { originals, from, current: moved });
+            }
+        }
+        Gesture::Box { from, add, .. } => g.gesture = Some(Gesture::Box { from, at: p, add }),
         Gesture::Move { original, from, .. } => {
             if let Some(a) = edit::translate(&original, from, p, &g.doc) {
                 show_moving(g, &original, &a);
@@ -432,6 +489,38 @@ fn up(g: &mut Gui, p: edit::Px) {
             Some(args) => g.exec("add_annotation", args, Some(Box::new(select_new))),
             None => g.preview.clear(),
         },
+        Gesture::Handle { original, handle, current } if link_end_target(g, &original, handle, edit::handles(&current, &g.doc).iter().find(|h| h.0 == handle).map(|h| h.1).unwrap_or(p)).is_some() => {
+            // Dropped on another link's end: move the end there, then join them (two undo steps:
+            // the join, then the move).
+            let at = edit::handles(&current, &g.doc).iter().find(|h| h.0 == handle).map(|h| h.1).unwrap_or(p);
+            let (other, _) = link_end_target(g, &original, handle, at).expect("checked");
+            let id = current.id.clone();
+            let patch = edit::diff(&original, &current);
+            g.exec(
+                "update_annotations",
+                json!({"updates": [{"id": id, "patch": patch}]}),
+                Some(Box::new(move |g: &mut Gui, _: &serde_json::Value| {
+                    g.exec("join_links", json!({"ids": [id, other]}), Some(Box::new(|g: &mut Gui, v: &serde_json::Value| {
+                        select_new(g, v);
+                        g.status = "Joined into one link (Ctrl+Z splits them again)".into();
+                    })));
+                })),
+            );
+        }
+        Gesture::MoveMany { originals, current, .. } => {
+            let updates: Vec<serde_json::Value> = originals.iter().zip(&current).map(|(o, c)| json!({"id": c.id, "patch": edit::diff(o, c)})).filter(|u| u["patch"].as_object().is_some_and(|o| !o.is_empty())).collect();
+            if updates.is_empty() {
+                g.preview.clear();
+            } else {
+                for a in &current {
+                    if let Some(i) = g.doc.annotations.iter().position(|x| x.id == a.id) {
+                        g.doc.annotations[i] = a.clone();
+                    }
+                }
+                g.exec_quiet("update_annotations", json!({"updates": updates}));
+            }
+        }
+        Gesture::Box { from, at, add } => box_select(g, from, at, add),
         Gesture::Handle { original, current, .. } | Gesture::Move { original, current, .. } => {
             let patch = edit::diff(&original, &current);
             if patch.as_object().is_some_and(|o| !o.is_empty()) {
@@ -457,6 +546,74 @@ fn up(g: &mut Gui, p: edit::Px) {
         Gesture::Pan { .. } => {}
         Gesture::Camera { grab, from, at, moved } => crate::camera_view::release(g, grab, from, at, moved),
     }
+}
+
+/// Selects `ids`: none, one (the usual inspector), or several together.
+pub fn set_selection(g: &mut Gui, ids: Vec<String>) {
+    match ids.len() {
+        0 => g.select(None),
+        1 => g.select(ids.into_iter().next()),
+        n => {
+            g.select(None);
+            g.multi = ids;
+            g.status = format!("{n} drawings selected");
+        }
+    }
+    g.selected_player = None;
+}
+
+/// A finished selection box: the drawings wholly inside it (or, if none is, those it touches).
+/// A click without dragging selects the player under it, or nothing.
+fn box_select(g: &mut Gui, from: edit::Px, at: edit::Px, add: bool) {
+    let scale = ViewMap::new(g).scale as f64;
+    if ((at[0] - from[0]).powi(2) + (at[1] - from[1]).powi(2)).sqrt() * scale < 4.0 {
+        if !add {
+            let player = edit::Mapping::new(&g.doc).player_at(at).map(|d| d.id.clone());
+            g.select(None);
+            g.selected_player = player;
+        }
+        return;
+    }
+    let (x0, x1) = (from[0].min(at[0]), from[0].max(at[0]));
+    let (y0, y1) = (from[1].min(at[1]), from[1].max(at[1]));
+    let visible = |id: &str| g.doc.annotation(id).is_some_and(|a| !a.hidden);
+    let bounds: Vec<(String, [f64; 4])> = g.groups.iter().filter(|x| visible(&x.id)).filter_map(|x| hit::bounds(x).map(|b| (x.id.clone(), b))).collect();
+    let mut ids: Vec<String> = bounds.iter().filter(|(_, b)| b[0] >= x0 && b[2] <= x1 && b[1] >= y0 && b[3] <= y1).map(|(id, _)| id.clone()).collect();
+    if ids.is_empty() {
+        ids = bounds.iter().filter(|(_, b)| b[0] <= x1 && b[2] >= x0 && b[1] <= y1 && b[3] >= y0).map(|(id, _)| id.clone()).collect();
+    }
+    if add {
+        let mut all = g.selection();
+        all.extend(ids.into_iter().filter(|id| !g.selection().contains(id)));
+        ids = all;
+    }
+    set_selection(g, ids);
+}
+
+/// While dragging an end of link `a` to `px`: another visible link whose end is within reach,
+/// and where that end is (frame pixels).
+fn link_end_target(g: &Gui, a: &Annotation, handle: edit::Handle, px: edit::Px) -> Option<(String, edit::Px)> {
+    use football_notes_core::annotation::Shape;
+    let Shape::Link(l) = &a.shape else { return None };
+    let edit::Handle::Point(i) = handle else { return None };
+    if i != 0 && i + 1 != l.points.len() {
+        return None;
+    }
+    let reach = (GRAB * 1.6 / ViewMap::new(g).scale) as f64;
+    let m = &edit::Mapping::new(&g.doc);
+    g.doc
+        .annotations
+        .iter()
+        .filter(|o| o.id != a.id && !o.hidden && o.space == a.space)
+        .filter_map(|o| match &o.shape {
+            Shape::Link(x) => Some((o, [x.points[0], *x.points.last()?])),
+            _ => None,
+        })
+        .flat_map(|(o, ends)| ends.into_iter().filter_map(move |e| m.to_pixel(e, o.space).map(|q| (o.id.clone(), q))))
+        .map(|(id, q)| (((q[0] - px[0]).powi(2) + (q[1] - px[1]).powi(2)).sqrt(), id, q))
+        .filter(|(d, _, _)| *d <= reach)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, id, q)| (id, q))
 }
 
 /// Places a label with `text` from the name dialog.
@@ -536,7 +693,7 @@ fn view_bar(g: &Gui) -> El {
             Button::new(if g.view_locked { "Locked" } else { "Lock" })
                 .pressed(g.view_locked)
                 .on_press(|g: &mut Gui| g.view_locked = !g.view_locked)
-                .help("Keep the view still: dragging empty space and the wheel no longer move or zoom it (L)")
+                .help("Keep the view still: Ctrl-drag and the wheel no longer move or zoom it (L)")
                 .build(&k)
                 .key("view-lock"),
         )

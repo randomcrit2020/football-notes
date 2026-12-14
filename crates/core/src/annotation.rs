@@ -194,9 +194,47 @@ fn default_radius() -> f64 {
     1.1
 }
 
+/// How a zone's points make its outline.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ZoneKind {
+    /// The points are the corners, in order (at least three).
+    #[default]
+    Polygon,
+    /// Two opposite corners of a rectangle whose sides run along the axes: on the pitch, along
+    /// the touchline and the goal line.
+    Rectangle,
+    /// Two opposite corners of the rectangle the ellipse fits in; equal sides make a circle.
+    Ellipse,
+}
+
+impl ZoneKind {
+    fn is_polygon(&self) -> bool {
+        *self == ZoneKind::Polygon
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Zone {
     pub points: Vec<P2>,
+    #[serde(default, skip_serializing_if = "ZoneKind::is_polygon")]
+    pub kind: ZoneKind,
+}
+
+impl Zone {
+    /// The outline as corners in the zone's space: the points themselves, a rectangle's four
+    /// corners, or an ellipse sampled smoothly enough to draw.
+    pub fn outline(&self) -> Vec<P2> {
+        match (self.kind, self.points.as_slice()) {
+            (ZoneKind::Polygon, _) | (_, [] | [_]) => self.points.clone(),
+            (ZoneKind::Rectangle, [a, b, ..]) => vec![*a, [b[0], a[1]], *b, [a[0], b[1]]],
+            (ZoneKind::Ellipse, [a, b, ..]) => {
+                let (cx, cy) = ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0);
+                let (rx, ry) = ((b[0] - a[0]).abs() / 2.0, (b[1] - a[1]).abs() / 2.0);
+                (0..72).map(|i| i as f64 / 72.0 * std::f64::consts::TAU).map(|t| [cx + rx * t.cos(), cy + ry * t.sin()]).collect()
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]

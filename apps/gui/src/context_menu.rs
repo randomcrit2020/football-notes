@@ -69,6 +69,17 @@ pub fn open(g: &mut Gui, e: PointerEvent, tx: &mut Tx) {
     let m = ViewMap::new(g);
     let p = m.to_frame([e.x, e.y]);
     let target = target_at(g, p, m.scale);
+    // Over one of several selected drawings: a menu for all of them.
+    if let Target::Drawing(id) = &target
+        && g.multi.contains(id)
+    {
+        tx.popup_menu(many_menu(g), e.window(), |g: &mut Gui, picked, _| {
+            if let Some(id) = picked {
+                many_action(g, id);
+            }
+        });
+        return;
+    }
     // The menu acts on what it opened over: show that as selected.
     match &target {
         Target::Drawing(id) => {
@@ -88,6 +99,81 @@ pub fn open(g: &mut Gui, e: PointerEvent, tx: &mut Tx) {
             act(g, &target, p, id);
         }
     });
+}
+
+/// The menu for several selected drawings.
+pub fn many_menu(g: &Gui) -> PopupMenu {
+    let n = g.multi.len();
+    PopupMenu::new()
+        .item(item("join-links", "Join into one link").enabled(can_join(g)))
+        .separator()
+        .item(item("copy", &format!("Copy {n} drawings")))
+        .item(item("duplicate", "Duplicate"))
+        .item(item("hide", "Hide"))
+        .separator()
+        .item(item("delete", &format!("Delete {n} drawings")))
+}
+
+pub fn many_action(g: &mut Gui, action: &str) {
+    let ids = g.selection();
+    match action {
+        "join-links" => join_links(g),
+        "copy" => copy_many(g, &ids),
+        "duplicate" => {
+            let copies: Vec<_> = ids.iter().filter_map(|id| g.doc.annotation(id).cloned()).collect();
+            place_copies(g, copies, None);
+        }
+        "hide" => {
+            let updates: Vec<_> = ids.iter().map(|id| json!({"id": id, "patch": {"hidden": true}})).collect();
+            g.select(None);
+            g.exec_quiet("update_annotations", json!({"updates": updates}));
+        }
+        "delete" => delete_many(g, &ids),
+        _ => {}
+    }
+}
+
+/// Whether the selection is two or more links on the same ground (pitch or screen).
+pub fn can_join(g: &Gui) -> bool {
+    let ids = g.selection();
+    let links: Vec<_> = ids.iter().filter_map(|id| g.doc.annotation(id)).filter(|a| matches!(a.shape, Shape::Link(_))).collect();
+    links.len() >= 2 && links.len() == ids.len() && links.iter().all(|a| a.space == links[0].space)
+}
+
+/// Joins the selected links into one (the first selected keeps its style).
+pub fn join_links(g: &mut Gui) {
+    if !can_join(g) {
+        g.error = Some("Select two or more links to join".into());
+        return;
+    }
+    let ids = g.selection();
+    g.exec(
+        "join_links",
+        json!({"ids": ids}),
+        Some(Box::new(|g: &mut Gui, v: &serde_json::Value| {
+            select_new(g, v);
+            g.status = "Joined into one link".into();
+        })),
+    );
+}
+
+/// Copies several drawings (Ctrl+C with several selected).
+pub fn copy_many(g: &mut Gui, ids: &[String]) {
+    let copies: Vec<_> = ids.iter().filter_map(|id| g.doc.annotation(id).cloned()).collect();
+    if !copies.is_empty() {
+        g.status = format!("Copied {} drawings", copies.len());
+        g.clipboard = copies;
+    }
+}
+
+/// Deletes several drawings in one undo step.
+pub fn delete_many(g: &mut Gui, ids: &[String]) {
+    if ids.is_empty() {
+        return;
+    }
+    let n = ids.len();
+    g.select(None);
+    g.exec("delete_annotations", json!({"ids": ids}), Some(Box::new(move |g: &mut Gui, _: &serde_json::Value| g.status = format!("Deleted {n} drawings (Ctrl+Z brings them back)"))));
 }
 
 fn item(id: &str, title: &str) -> PopupItem {

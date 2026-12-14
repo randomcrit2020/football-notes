@@ -12,13 +12,38 @@ use serde_json::{Value, json};
 
 pub type Px = [f64; 2];
 
+/// How the Zone tool draws: corner by corner, or one drag between opposite corners.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ZoneShape {
+    #[default]
+    Corners,
+    Rectangle,
+    Ellipse,
+    Circle,
+}
+
+impl ZoneShape {
+    pub const ALL: [ZoneShape; 4] = [ZoneShape::Corners, ZoneShape::Rectangle, ZoneShape::Ellipse, ZoneShape::Circle];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ZoneShape::Corners => "Corners",
+            ZoneShape::Rectangle => "Rectangle",
+            ZoneShape::Ellipse => "Ellipse",
+            ZoneShape::Circle => "Circle",
+        }
+    }
+}
+
 /// What a press-drag-release (or a series of clicks) in the viewport makes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
     Select,
     Ring,
     Arrow(LineKind),
-    Zone,
+    /// A straight line between two points (an arrow without a head).
+    Line,
+    Zone(ZoneShape),
     Link,
     Distance,
     Label,
@@ -29,13 +54,15 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 12] = [
+    /// One button each; the Zone button stands for every zone shape.
+    pub const ALL: [Tool; 13] = [
         Tool::Select,
         Tool::Ring,
         Tool::Arrow(LineKind::Solid),
         Tool::Arrow(LineKind::Dashed),
         Tool::Arrow(LineKind::Wavy),
-        Tool::Zone,
+        Tool::Line,
+        Tool::Zone(ZoneShape::Corners),
         Tool::Link,
         Tool::Distance,
         Tool::Label,
@@ -51,7 +78,8 @@ impl Tool {
             Tool::Arrow(LineKind::Solid) => "Pass",
             Tool::Arrow(LineKind::Dashed) => "Run",
             Tool::Arrow(LineKind::Wavy) => "Dribble",
-            Tool::Zone => "Zone",
+            Tool::Line => "Line",
+            Tool::Zone(_) => "Zone",
             Tool::Link => "Link",
             Tool::Distance => "Distance",
             Tool::Label => "Label",
@@ -69,7 +97,8 @@ impl Tool {
             Tool::Arrow(LineKind::Solid) => "p",
             Tool::Arrow(LineKind::Dashed) => "a",
             Tool::Arrow(LineKind::Wavy) => "w",
-            Tool::Zone => "z",
+            Tool::Line => "n",
+            Tool::Zone(_) => "z",
             Tool::Link => "k",
             Tool::Distance => "d",
             Tool::Label => "t",
@@ -82,20 +111,28 @@ impl Tool {
     /// Tools built from clicked points (finished with Enter or a double click) rather than one
     /// drag.
     pub fn is_multi_click(self) -> bool {
-        matches!(self, Tool::Zone | Tool::Link)
+        matches!(self, Tool::Zone(ZoneShape::Corners) | Tool::Link)
+    }
+
+    /// The same button: every zone shape is the Zone tool.
+    pub fn same(self, other: Tool) -> bool {
+        std::mem::discriminant(&self) == std::mem::discriminant(&other) && (!matches!(self, Tool::Arrow(_)) || self == other)
     }
 
     pub fn hint(self) -> &'static str {
         match self {
-            Tool::Select => "Click a drawing to select it; drag it or its handles to move them. Delete removes it.",
+            Tool::Select => "Click a drawing to select it (Shift-click adds more); drag on empty space to select with a box; Ctrl-drag pans. Delete removes them.",
             Tool::Ring => "Click a player for a ring that fits them (or the grass); drag to size it. Right-click a ring to name it.",
             Tool::Arrow(_) => "Drag from start to end. Starting on a player starts at their feet.",
-            Tool::Zone => "Click the corners, then press Enter or double-click.",
+            Tool::Line => "Drag a straight line; its ends snap to players.",
+            Tool::Zone(ZoneShape::Corners) => "Click the corners, then press Enter or double-click.",
+            Tool::Zone(ZoneShape::Circle) => "Drag across the circle, from one side to the other.",
+            Tool::Zone(_) => "Drag from one corner to the opposite one.",
             Tool::Link => "Click the players to link, then press Enter or double-click.",
             Tool::Distance => "Drag between two points (or players).",
             Tool::Label => "Click a player or a ring to name them; on a ring the line starts at its edge.",
             Tool::Spotlight => "Drag over the area to keep lit.",
-            Tool::Freehand => "Draw with the mouse.",
+            Tool::Freehand => "Draw with the mouse; hold Shift for a straight line.",
             Tool::Camera => "How the camera fits: drag a dot or a line end to where it really is, or a yellow pitch line onto the real one.",
         }
     }
@@ -276,13 +313,33 @@ pub fn build(tool: Tool, points: &[Px], doc: &Document) -> Option<Value> {
             let end = m.to_space(last, space)?;
             json!({"type": "arrow", "start": tidy(start, space), "end": tidy(end, space), "line": line})
         }
+        Tool::Line => {
+            if !dragged {
+                return None;
+            }
+            json!({"type": "arrow", "start": tidy(m.snap(first, space)?, space), "end": tidy(m.snap(last, space)?, space), "head": {"length": 0.0}})
+        }
         Tool::Distance => {
             if !dragged {
                 return None;
             }
             json!({"type": "distance", "from": tidy(m.snap(first, space)?, space), "to": tidy(m.snap(last, space)?, space)})
         }
-        Tool::Zone => {
+        Tool::Zone(shape @ (ZoneShape::Rectangle | ZoneShape::Ellipse | ZoneShape::Circle)) => {
+            if !dragged {
+                return None;
+            }
+            let a = m.to_space(first, space)?;
+            let mut b = m.to_space(last, space)?;
+            if shape == ZoneShape::Circle {
+                // A square box (in metres on the pitch) holds a circle.
+                let side = (b[0] - a[0]).abs().max((b[1] - a[1]).abs());
+                b = [a[0] + side.copysign(b[0] - a[0]), a[1] + side.copysign(b[1] - a[1])];
+            }
+            let kind = if shape == ZoneShape::Rectangle { "rectangle" } else { "ellipse" };
+            json!({"type": "zone", "kind": kind, "points": [tidy(a, space), tidy(b, space)]})
+        }
+        Tool::Zone(ZoneShape::Corners) => {
             let pts: Option<Vec<Value>> = points.iter().map(|p| m.to_space(*p, space).map(|q| tidy(q, space))).collect();
             let pts = pts?;
             if pts.len() < 3 {
@@ -610,9 +667,9 @@ mod tests {
         let ring = build(Tool::Ring, &[c, edge], &doc).unwrap();
         assert_eq!(ring["annotation"]["radius"], 2.0);
         let corners: Vec<Px> = [[-35.0, 0.0], [-25.0, 0.0], [-25.0, 10.0]].iter().map(|p| px_of(&doc, *p)).collect();
-        let zone = build(Tool::Zone, &corners, &doc).unwrap();
+        let zone = build(Tool::Zone(ZoneShape::Corners), &corners, &doc).unwrap();
         assert_eq!(zone["annotation"]["points"][2], json!([-25.0, 10.0]));
-        assert!(build(Tool::Zone, &corners[..2], &doc).is_none(), "a zone needs three corners");
+        assert!(build(Tool::Zone(ZoneShape::Corners), &corners[..2], &doc).is_none(), "a zone needs three corners");
         // Uncalibrated frames draw in pixels.
         let plain = Document::default();
         let v = build(Tool::Arrow(LineKind::Solid), &[[10.0, 10.0], [200.0, 50.0]], &plain).unwrap();

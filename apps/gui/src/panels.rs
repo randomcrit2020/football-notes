@@ -1,6 +1,6 @@
 //! The editor's panels: the top bar, the tool column, the inspector and the players list.
 
-use football_notes_core::annotation::{Annotation, Layer, LabelFrame, LineKind, Shape, Space};
+use football_notes_core::annotation::{Annotation, Layer, LabelFrame, LineKind, Shape, Space, ZoneKind};
 use football_notes_core::players::{Class, Role};
 use rune::{Color, El, ScrollSpec, Tx, col, el, row, text};
 use rune::{PopupItem, PopupMenu};
@@ -71,7 +71,8 @@ pub fn top_bar(g: &Gui, k: &Kit) -> El {
 pub fn tools(g: &Gui) -> El {
     let mut c = col().key("tools").w(118.0).py(8.0).px(6.0).gap(2.0).fill(panel()).border_sides([0.0, 1.0, 0.0, 0.0], border());
     for t in Tool::ALL {
-        let on = g.tool == t;
+        let on = g.tool.same(t);
+        let t = if matches!(t, Tool::Zone(_)) { Tool::Zone(g.zone_shape) } else { t };
         let disabled = !g.has_picture();
         c = c.child(
             row()
@@ -94,6 +95,32 @@ pub fn tools(g: &Gui) -> El {
                 .child(text(t.name()).font(rune::TextStyle::new(13.0, if on { 600.0 } else { 400.0 })).color(if on { accent() } else { text_color() }))
                 .child(small(t.key().to_uppercase())),
         );
+        if on && let Tool::Zone(current) = g.tool {
+            // How the zone is drawn: corner by corner, or one drag.
+            let mut shapes = el().key("zone-shapes").w_full().auto_fill_columns(48.0).gaps(3.0, 3.0).pl(8.0).pb(4.0);
+            for s in crate::edit::ZoneShape::ALL {
+                let picked = s == current;
+                shapes = shapes.child(
+                    el().key(format!("zone-{}", s.name().to_lowercase()))
+                        .role("button")
+                        .label(s.name())
+                        .h(22.0)
+                        .radius(4.0)
+                        .center()
+                        .fill(if picked { Color { a: 0.22, ..accent() } } else { Color::TRANSPARENT })
+                        .border(1.0, if picked { accent() } else { border() })
+                        .hover_fill(card_hover())
+                        .help(Tool::Zone(s).hint())
+                        .on_press(move |g: &mut Gui| {
+                            g.cancel();
+                            g.zone_shape = s;
+                            g.tool = Tool::Zone(s);
+                        })
+                        .child(text(s.name()).font(rune::TextStyle::new(11.0, if picked { 600.0 } else { 400.0 })).color(if picked { accent() } else { text_color() })),
+                );
+            }
+            c = c.child(shapes);
+        }
     }
     c
 }
@@ -124,6 +151,8 @@ pub fn inspector(g: &Gui, k: &Kit) -> El {
         vec![crate::video::note(g, k)]
     } else if g.tool == Tool::Camera && g.has_picture() {
         crate::camera_view::inspector(g, k)
+    } else if !g.multi.is_empty() {
+        many_inspector(g, k)
     } else if let Some(a) = g.selected_annotation() {
         drawing_inspector(g, a, k)
     } else if let Some(d) = g.selected_player.as_ref().and_then(|id| g.doc.detection(id)) {
@@ -168,6 +197,14 @@ pub fn describe_drawing(g: &Gui, a: &Annotation) -> String {
     match &a.shape {
         Shape::Label(l) if l.text.trim().is_empty() => "Label (empty)".into(),
         Shape::Label(l) => format!("“{}”", l.text.trim()),
+        Shape::Arrow(x) if x.head.length <= 0.0 => {
+            let kind = match x.line {
+                LineKind::Solid => "Line",
+                LineKind::Dashed => "Dashed line",
+                LineKind::Wavy => "Wavy line",
+            };
+            if metres { format!("{kind}, {:.0} m", len(x.start, x.end)) } else { kind.into() }
+        }
         Shape::Arrow(x) => {
             let kind = match x.line {
                 LineKind::Solid => "Pass",
@@ -182,7 +219,18 @@ pub fn describe_drawing(g: &Gui, a: &Annotation) -> String {
         },
         Shape::Distance(x) if metres => format!("Distance {:.1} m", len(x.from, x.to)),
         Shape::Distance(_) => "Distance".into(),
-        Shape::Zone(x) => format!("Zone, {} corners", x.points.len()),
+        Shape::Zone(x) => match (x.kind, x.points.as_slice()) {
+            (ZoneKind::Polygon, _) | (_, [] | [_]) => format!("Zone, {} corners", x.points.len()),
+            (kind, [p, q, ..]) => {
+                let (w, h) = ((q[0] - p[0]).abs(), (q[1] - p[1]).abs());
+                let name = match kind {
+                    ZoneKind::Rectangle => "Rectangle zone",
+                    _ if (w - h).abs() < 0.05 * w.max(h) => "Circle zone",
+                    _ => "Ellipse zone",
+                };
+                if metres { format!("{name}, {w:.0} × {h:.0} m") } else { name.into() }
+            }
+        },
         Shape::Link(x) => format!("Link, {} players", x.points.len()),
         Shape::Spotlight(x) => format!("Spotlight, {} {}", x.holes.len(), if x.holes.len() == 1 { "player" } else { "players" }),
         Shape::Freehand(_) => "Freehand".into(),
@@ -227,7 +275,7 @@ fn drawings_list(g: &Gui, _k: &Kit) -> El {
         list = list.child(small(name).pt(if lines == 0 { 0.0 } else { 4.0 }).key(format!("drawings-layer-{}", layer_key(layer))));
         lines += 1;
         for a in in_layer {
-            let on = g.selected.as_deref() == Some(a.id.as_str());
+            let on = g.selected.as_deref() == Some(a.id.as_str()) || g.multi.contains(&a.id);
             let desc = describe_drawing(g, a);
             let (id, id2) = (a.id.clone(), a.id.clone());
             let was_hidden = a.hidden;
@@ -631,9 +679,32 @@ pub fn delete_selected(g: &mut Gui) {
         crate::camera_view::delete_selected(g);
         return;
     }
+    if !g.multi.is_empty() {
+        let ids = g.multi.clone();
+        crate::context_menu::delete_many(g, &ids);
+        return;
+    }
     if let Some(id) = g.selected.take() {
         g.exec_quiet("delete_annotation", json!({"id": id}));
     }
+}
+
+/// Several drawings selected together: what they are, and what can be done to all of them.
+fn many_inspector(g: &Gui, k: &Kit) -> Vec<El> {
+    let n = g.multi.len();
+    let lines: Vec<El> = g.multi.iter().filter_map(|id| g.doc.annotation(id)).enumerate().map(|(i, a)| small(describe_drawing(g, a)).truncate().key(format!("many-{i}"))).collect();
+    let mut actions = Vec::new();
+    if crate::context_menu::can_join(g) {
+        actions.push(Button::new("Join into one link").on_press(|g: &mut Gui| crate::context_menu::join_links(g)).help("One link through all their players; ends on the same player join there").build(k).key("join-links"));
+    }
+    for (label, id, help) in [("Copy", "copy", "Ctrl+C"), ("Duplicate", "duplicate", "Ctrl+D"), ("Hide", "hide", "They stay in the project"), ("Delete", "delete", "Delete")] {
+        actions.push(Button::new(label).on_press(move |g: &mut Gui| crate::context_menu::many_action(g, id)).help(help).build(k).key(format!("many-{id}")));
+    }
+    vec![
+        section("s-many", &format!("{n} drawings selected"), lines),
+        section("s-many-actions", "Actions", actions),
+        small("Drag one to move them all. Shift-click a drawing to add or remove it; Esc deselects.").wrap().key("many-hint"),
+    ]
 }
 
 fn player_inspector(g: &Gui, d: &football_notes_core::players::Detection, k: &Kit) -> Vec<El> {
