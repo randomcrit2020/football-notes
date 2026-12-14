@@ -478,7 +478,8 @@ fn follow(g: &mut Gui, args: Value) {
 /// Who a drawing in a clip follows, and the buttons to change it.
 pub fn follow_section(g: &Gui, a: &Annotation, k: &Kit) -> Option<El> {
     let c = g.doc.clip.as_ref()?;
-    if a.space != Space::Pitch {
+    // A vision cone shows where a player looked at one moment: it stays where it is drawn.
+    if a.space != Space::Pitch || matches!(a.shape, Shape::Cone(_)) {
         return None;
     }
     let f = frame(g).unwrap_or(c.frame);

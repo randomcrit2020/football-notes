@@ -818,6 +818,9 @@ impl App {
         let data = self.clip_data()?;
         let frame = self.session.doc.clip.as_ref().expect("a clip").frame;
         let a = self.session.doc.annotation(id).ok_or_else(|| ApiError::new(ErrorKind::NotFound, format!("no drawing {id}")))?.clone();
+        if matches!(a.shape, Shape::Cone(_)) && !stop {
+            return Err(invalid("a vision cone stays where it is drawn: it shows where a player looked at that moment"));
+        }
         if points && !stop {
             if a.space != Space::Pitch || a.pins().len() < 2 {
                 return Err(invalid("only a drawing on the pitch with several points follows point by point"));

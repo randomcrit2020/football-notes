@@ -29,7 +29,7 @@ pub enum Layer {
     Top,
 }
 
-/// A drawing: common fields plus a `type` (arrow, ellipse, zone, link, distance, label,
+/// A drawing: common fields plus a `type` (arrow, ellipse, cone, zone, link, distance, label,
 /// spotlight, freehand, trail) with that type's own fields.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Annotation {
@@ -104,13 +104,15 @@ impl Annotation {
             }
             Shape::Freehand(x) => x.points.iter_mut().for_each(mv),
             Shape::Trail(_) => {}
+            Shape::Cone(x) => mv(&mut x.apex),
         }
     }
 
     /// The points of the drawing that can each follow a player, in order: an arrow's start and
     /// end, a ring's centre, a zone's corners (a rectangle's or ellipse's two), a link's points,
     /// a distance's ends, a label's target, each spotlight hole (a polygon hole by its middle).
-    /// A freehand stroke and a trail have none (a stroke moves only as a whole).
+    /// A freehand stroke, a trail and a vision cone have none (a stroke moves only as a whole; a
+    /// cone shows where a player looked at one moment, so it stays put as they run on).
     pub fn pins(&self) -> Vec<P2> {
         match &self.shape {
             Shape::Arrow(x) => vec![x.start, x.end],
@@ -131,7 +133,7 @@ impl Annotation {
                     }
                 })
                 .collect(),
-            Shape::Freehand(_) | Shape::Trail(_) => Vec::new(),
+            Shape::Freehand(_) | Shape::Trail(_) | Shape::Cone(_) => Vec::new(),
         }
     }
 
@@ -170,7 +172,7 @@ impl Annotation {
                     }
                 }
             }
-            Shape::Freehand(_) | Shape::Trail(_) => {}
+            Shape::Freehand(_) | Shape::Trail(_) | Shape::Cone(_) => {}
         }
     }
 
@@ -180,6 +182,7 @@ impl Annotation {
         match &self.shape {
             Shape::Arrow(x) => Some(x.start),
             Shape::Ellipse(x) => Some(x.center),
+            Shape::Cone(x) => Some(x.apex),
             Shape::Zone(x) => x.points.first().copied(),
             Shape::Link(x) => x.points.first().copied(),
             Shape::Distance(x) => Some(x.from),
@@ -210,6 +213,7 @@ pub enum Shape {
     Spotlight(Spotlight),
     Freehand(Freehand),
     Trail(Trail),
+    Cone(Cone),
 }
 
 impl Shape {
@@ -224,6 +228,7 @@ impl Shape {
             Shape::Spotlight(_) => "spotlight",
             Shape::Freehand(_) => "freehand",
             Shape::Trail(_) => "trail",
+            Shape::Cone(_) => "cone",
         }
     }
 }
@@ -338,6 +343,61 @@ pub struct Ellipse {
 
 fn default_radius() -> f64 {
     1.1
+}
+
+/// A vision cone: the way a player is looking or scanning, as a wedge on the grass from where
+/// they stand. It fades out towards its far edge; its sides are lines of the style's width
+/// (none at width 0).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Cone {
+    /// Where the player stands (the tip of the wedge).
+    pub apex: P2,
+    /// The way they look, degrees from +x towards +y: on the pitch 0 is the right-hand goal and
+    /// 90 the far touchline; on the screen 0 is right and 90 down.
+    #[serde(default)]
+    pub direction: f64,
+    /// How wide they see, degrees from one side to the other.
+    #[serde(default = "default_cone_spread")]
+    pub spread: f64,
+    /// How far it reaches (pitch: metres, screen: pixels).
+    #[serde(default = "default_cone_length")]
+    pub length: f64,
+    /// How much it fades towards the far edge: 0 even, 1 gone at the edge.
+    #[serde(default = "default_cone_fade")]
+    pub fade: f64,
+}
+
+fn default_cone_spread() -> f64 {
+    60.0
+}
+
+fn default_cone_length() -> f64 {
+    18.0
+}
+
+fn default_cone_fade() -> f64 {
+    0.75
+}
+
+impl Cone {
+    /// The point at `angle` degrees off the middle, `reach` from the apex.
+    pub fn at(&self, angle: f64, reach: f64) -> P2 {
+        let t = (self.direction + angle).to_radians();
+        [self.apex[0] + reach * t.cos(), self.apex[1] + reach * t.sin()]
+    }
+
+    /// The middle of the far edge (where the aim handle is).
+    pub fn tip(&self) -> P2 {
+        self.at(0.0, self.length)
+    }
+
+    /// The wedge's outline: the apex, then the far edge from one side to the other.
+    pub fn outline(&self, step_deg: f64) -> Vec<P2> {
+        let n = (self.spread / step_deg.max(0.5)).ceil().max(2.0) as usize;
+        let mut v = vec![self.apex];
+        v.extend((0..=n).map(|i| self.at(-self.spread / 2.0 + self.spread * i as f64 / n as f64, self.length)));
+        v
+    }
 }
 
 /// How a zone's points make its outline.

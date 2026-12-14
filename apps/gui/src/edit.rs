@@ -40,6 +40,8 @@ impl ZoneShape {
 pub enum Tool {
     Select,
     Ring,
+    /// A vision cone: where a player is looking.
+    Cone,
     Arrow(LineKind),
     /// A straight line between two points (an arrow without a head).
     Line,
@@ -55,9 +57,10 @@ pub enum Tool {
 
 impl Tool {
     /// One button each; the Zone button stands for every zone shape.
-    pub const ALL: [Tool; 13] = [
+    pub const ALL: [Tool; 14] = [
         Tool::Select,
         Tool::Ring,
+        Tool::Cone,
         Tool::Arrow(LineKind::Solid),
         Tool::Arrow(LineKind::Dashed),
         Tool::Arrow(LineKind::Wavy),
@@ -75,6 +78,7 @@ impl Tool {
         match self {
             Tool::Select => "Select",
             Tool::Ring => "Ring",
+            Tool::Cone => "Vision",
             Tool::Arrow(LineKind::Solid) => "Pass",
             Tool::Arrow(LineKind::Dashed) => "Run",
             Tool::Arrow(LineKind::Wavy) => "Dribble",
@@ -94,6 +98,7 @@ impl Tool {
         match self {
             Tool::Select => "v",
             Tool::Ring => "r",
+            Tool::Cone => "e",
             Tool::Arrow(LineKind::Solid) => "p",
             Tool::Arrow(LineKind::Dashed) => "a",
             Tool::Arrow(LineKind::Wavy) => "w",
@@ -123,6 +128,7 @@ impl Tool {
         match self {
             Tool::Select => "Click a drawing to select it (Shift-click adds more); drag on empty space to select with a box; Ctrl-drag pans. Delete removes them.",
             Tool::Ring => "Click a player for a ring that fits them (or the grass); drag to size it. Right-click a ring to name it.",
+            Tool::Cone => "Drag from a player the way they look (a click points it at the right-hand goal). Then drag the dots to turn, widen or lengthen it.",
             Tool::Arrow(_) => "Drag from start to end. Starting on a player starts at their feet.",
             Tool::Line => "Drag a straight line; its ends snap to players.",
             Tool::Zone(ZoneShape::Corners) => "Click the corners, then press Enter or double-click.",
@@ -305,6 +311,18 @@ pub fn build(tool: Tool, points: &[Px], doc: &Document) -> Option<Value> {
             };
             json!({"type": "ellipse", "center": tidy(center, space), "radius": (radius * 100.0).round() / 100.0})
         }
+        Tool::Cone => {
+            let apex = m.snap(first, space)?;
+            let pitch = space == Space::Pitch;
+            if !dragged {
+                // Pointing at the right-hand goal, as long as the last cone (or the default).
+                return Some(json!({"annotation": {"type": "cone", "apex": tidy(apex, space), "direction": 0.0, "space": sp}}));
+            }
+            let end = m.to_space(last, space)?;
+            let d = [end[0] - apex[0], end[1] - apex[1]];
+            let length = dist(apex, end).max(if pitch { 2.0 } else { 20.0 });
+            json!({"type": "cone", "apex": tidy(apex, space), "direction": (d[1].atan2(d[0]).to_degrees() * 10.0).round() / 10.0, "length": (length * 10.0).round() / 10.0})
+        }
         Tool::Arrow(line) => {
             if !dragged {
                 return None;
@@ -409,6 +427,10 @@ pub enum Handle {
     Radius(usize),
     /// A label's text position (sets the offset, in pixels).
     LabelText,
+    /// A vision cone's far middle (sets the direction and the length).
+    Aim,
+    /// A vision cone's far corner (sets the spread).
+    Spread,
 }
 
 /// The drawing's editable points in its own space.
@@ -421,6 +443,7 @@ pub fn points(a: &Annotation) -> Vec<Px> {
             v
         }
         Shape::Ellipse(x) => vec![x.center],
+        Shape::Cone(x) => vec![x.apex],
         Shape::Zone(x) => x.points.clone(),
         Shape::Link(x) => x.points.clone(),
         Shape::Distance(x) => vec![x.from, x.to],
@@ -452,6 +475,7 @@ fn set_points(a: &mut Annotation, pts: &[Px]) {
             next(&mut x.end);
         }
         Shape::Ellipse(x) => next(&mut x.center),
+        Shape::Cone(x) => next(&mut x.apex),
         Shape::Zone(x) => x.points.iter_mut().for_each(next),
         Shape::Link(x) => x.points.iter_mut().for_each(next),
         Shape::Distance(x) => {
@@ -495,7 +519,7 @@ pub fn pin_of(a: &Annotation, i: usize) -> Option<usize> {
             }
             None
         }
-        Shape::Freehand(_) | Shape::Trail(_) => None,
+        Shape::Freehand(_) | Shape::Trail(_) | Shape::Cone(_) => None,
         _ => Some(i),
     }
 }
@@ -526,6 +550,10 @@ pub fn handles(a: &Annotation, doc: &Document) -> Vec<(Handle, Px)> {
     let ring = |center: Px, radius: f64| m.to_pixel([center[0] + radius, center[1]], a.space);
     match &a.shape {
         Shape::Ellipse(x) => out.extend(ring(x.center, x.radius).map(|p| (Handle::Radius(0), p))),
+        Shape::Cone(x) => {
+            out.extend(m.to_pixel(x.tip(), a.space).map(|p| (Handle::Aim, p)));
+            out.extend(m.to_pixel(x.at(x.spread / 2.0, x.length), a.space).map(|p| (Handle::Spread, p)));
+        }
         Shape::Spotlight(x) => {
             for (i, h) in x.holes.iter().enumerate() {
                 if let Hole::Circle { center, radius } = h {
@@ -571,6 +599,20 @@ pub fn move_handle(a: &Annotation, handle: Handle, px: Px, doc: &Document) -> Op
                 }
                 _ => return None,
             }
+        }
+        Handle::Aim => {
+            let p = m.to_space(px, a.space)?;
+            let Shape::Cone(x) = &mut out.shape else { return None };
+            let d = [p[0] - x.apex[0], p[1] - x.apex[1]];
+            x.direction = (d[1].atan2(d[0]).to_degrees() * 10.0).round() / 10.0;
+            x.length = (dist(x.apex, p).max(if a.space == Space::Pitch { 1.0 } else { 10.0 }) * 10.0).round() / 10.0;
+        }
+        Handle::Spread => {
+            let p = m.to_space(px, a.space)?;
+            let Shape::Cone(x) = &mut out.shape else { return None };
+            let off = (p[1] - x.apex[1]).atan2(p[0] - x.apex[0]).to_degrees() - x.direction;
+            let off = (off + 540.0).rem_euclid(360.0) - 180.0;
+            x.spread = (off.abs() * 2.0).clamp(5.0, 350.0).round();
         }
         Handle::LabelText => {
             let Shape::Label(x) = &mut out.shape else { return None };

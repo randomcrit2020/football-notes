@@ -47,7 +47,8 @@ drawings; all rights stay with their owners.</sub>
 - **Knows who they are:** load a TheAnalyst (Opta) match file or paste a line-up, click a
   player, pick their name; labels write "(17) E. Fernández" in your template and font (any
   installed font or Google Font).
-- **Draws:** rings (a click on a player fits one around them), pass / run / dribble arrows,
+- **Draws:** rings (a click on a player fits one around them), vision cones (where a player is
+  looking or scanning, turned and widened by dragging or by typed degrees), pass / run / dribble arrows,
   zones, links, distances, labels that snap to rings, spotlights and freehand. Right-click
   anything for its options; Ctrl+C / Ctrl+V copies drawings, even into another picture. A new
   drawing starts with the style of the last one of its kind, Ctrl+Shift+C / Ctrl+Shift+V copies

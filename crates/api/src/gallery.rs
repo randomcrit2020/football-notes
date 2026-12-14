@@ -867,6 +867,10 @@ fn scale_screen(a: &mut Annotation, k: f64) {
             s(&mut x.center);
             x.radius *= k;
         }
+        Shape::Cone(x) => {
+            s(&mut x.apex);
+            x.length *= k;
+        }
         Shape::Zone(x) => x.points.iter_mut().for_each(s),
         Shape::Link(x) => x.points.iter_mut().for_each(s),
         Shape::Distance(x) => {

@@ -70,8 +70,14 @@ fn space_name(s: Space) -> &'static str {
 /// The look kept for `a`'s kind: its whole style, and a label's frame.
 fn look(a: &Annotation) -> Value {
     let mut v = json!({"style": a.style});
-    if let Shape::Label(x) = &a.shape {
-        v["frame"] = json!(x.frame);
+    match &a.shape {
+        Shape::Label(x) => v["frame"] = json!(x.frame),
+        Shape::Cone(x) => {
+            v["spread"] = json!(x.spread);
+            v["length"] = json!(x.length);
+            v["fade"] = json!(x.fade);
+        }
+        _ => {}
     }
     v
 }
@@ -91,8 +97,8 @@ pub fn apply(g: &Gui, args: &mut Value) {
     let kind = ann.get("type").and_then(Value::as_str).unwrap_or_default().to_string();
     let line = ann.get("head").and_then(|h| h.get("length")).and_then(Value::as_f64) == Some(0.0);
     let space = ann.get("space").and_then(Value::as_str).unwrap_or("pitch").to_string();
-    let Some(look) = g.remembered.by_kind.get(&key(&kind, line, &space)) else { return };
-    let mut merged = look.clone();
+    let Some(look) = g.remembered.by_kind.get(&key(&kind, line, &space)).cloned().or_else(|| first_look(&kind, &space)) else { return };
+    let mut merged = look;
     merge_patch(&mut merged, &Value::Object(ann.clone()));
     if let Value::Object(m) = merged {
         *ann = m;
@@ -110,6 +116,12 @@ pub fn apply_label(g: &Gui, args: &mut Value) {
     if let Some(style) = g.remembered.by_kind.get(&key("label", false, if pitch { "pitch" } else { "screen" })).and_then(|l| l.get("style")) {
         args["style"] = style.clone();
     }
+}
+
+/// The look of a kind's first drawing, before any is changed, where the plain default does not
+/// suit: a vision cone's sides are thin lines.
+fn first_look(kind: &str, space: &str) -> Option<Value> {
+    (kind == "cone").then(|| if space == "pitch" { json!({"style": {"width": 0.1}}) } else { json!({"style": {"width": 2.0}, "length": 250.0}) })
 }
 
 /// Copy style: the selected drawing's look.
@@ -151,16 +163,33 @@ pub fn paste(g: &mut Gui) {
             }
         }
     }
-    let pasted: Vec<Annotation> = ids.iter().filter_map(|id| g.doc.annotation(id).cloned()).collect();
-    for a in &pasted {
-        remember(g, a);
-    }
     let n = updates.len();
     g.exec_quiet("update_annotations", json!({"updates": updates}));
     g.status = format!("Style pasted on {n} drawing{}", if n == 1 { "" } else { "s" });
 }
 
+/// Before a command is sent: a drawing whose look an `update_annotation(s)` changes (the
+/// inspector, a handle, Paste style) is remembered for its kind.
+pub fn on_update(g: &mut Gui, name: &str, args: &Value) {
+    let updates: Vec<&Value> = match name {
+        "update_annotation" => vec![args],
+        "update_annotations" => args["updates"].as_array().map(|u| u.iter().collect()).unwrap_or_default(),
+        _ => return,
+    };
+    for u in updates {
+        if !changes_look(&u["patch"]) {
+            continue;
+        }
+        let Some(a) = u["id"].as_str().and_then(|id| g.doc.annotation(id)) else { continue };
+        let mut v = serde_json::to_value(a).unwrap_or_default();
+        merge_patch(&mut v, &u["patch"]);
+        if let Ok(a) = serde_json::from_value::<Annotation>(v) {
+            remember(g, &a);
+        }
+    }
+}
+
 /// Whether a patch changes the look (so the drawing's kind should remember it).
-pub fn changes_look(patch: &Value) -> bool {
-    patch.as_object().is_some_and(|m: &Map<String, Value>| m.contains_key("style") || m.contains_key("frame"))
+fn changes_look(patch: &Value) -> bool {
+    patch.as_object().is_some_and(|m: &Map<String, Value>| ["style", "frame", "spread", "length", "fade"].iter().any(|k| m.contains_key(*k)))
 }

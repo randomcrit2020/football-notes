@@ -2067,3 +2067,69 @@ fn exact_numbers_remembered_styles_and_copied_styles() {
     let a = rt.state.app.lock().unwrap().doc().annotation(&first).unwrap().clone();
     assert!((a.style.width - 0.27).abs() < 1e-9, "undone: {:?}", a.style);
 }
+
+fn selected_cone(rt: &Runtime<Gui>) -> football_notes_core::annotation::Cone {
+    match &rt.state.selected_annotation().expect("a drawing selected").shape {
+        Shape::Cone(c) => c.clone(),
+        s => panic!("not a cone: {s:?}"),
+    }
+}
+
+/// The vision cone: dragged from a player the way they look, turned by its dot, by typed
+/// degrees and by the turn buttons; the next one takes the last one's spread, length and fade.
+#[test]
+fn vision_cones() {
+    let dir = tmp("cones");
+    let p = project(&dir, "frame");
+    let mut rt = runtime(&dir);
+    rt.update(|g, _| crate::files::open(g, &p));
+    settle(&mut rt);
+    key(&mut rt, Key::Text("e".into()), false);
+    assert_eq!(rt.state.tool, crate::edit::Tool::Cone);
+    let feet = pitch_px(&rt, [-30.0, 2.0]);
+    let to = pitch_px(&rt, [-30.0, 12.0]);
+    drag(&mut rt, [feet[0], feet[1] - 20.0], to);
+    let c = selected_cone(&rt);
+    assert_eq!(c.apex, [-30.0, 2.0], "starts at the player's feet");
+    assert!((c.direction - 90.0).abs() < 3.0 && (c.length - 10.0).abs() < 0.6, "towards the far touchline, 10 m: {c:?}");
+    assert!((rt.state.selected_annotation().unwrap().style.width - 0.1).abs() < 1e-9, "thin sides");
+
+    // Exact degrees, and the turn buttons.
+    type_number(&mut rt, "direction", "45");
+    assert_eq!(selected_cone(&rt).direction, 45.0);
+    rt.click("cone-left");
+    settle(&mut rt);
+    assert_eq!(selected_cone(&rt).direction, 60.0, "anticlockwise on the pitch is +, 15° at first");
+    type_number(&mut rt, "cone-step", "2.5");
+    rt.click("cone-right");
+    settle(&mut rt);
+    assert_eq!(selected_cone(&rt).direction, 57.5, "by the typed step");
+    rt.click("cone-left");
+    settle(&mut rt);
+    rt.click("cone-back");
+    settle(&mut rt);
+    assert_eq!(selected_cone(&rt).direction, 240.0);
+    type_number(&mut rt, "spread", "80");
+    type_number(&mut rt, "cone-fade", "50");
+    let c = selected_cone(&rt);
+    assert_eq!((c.spread, c.fade), (80.0, 0.5));
+
+    // The dot at the far end turns and lengthens it.
+    let tip = crate::edit::handles(rt.state.selected_annotation().unwrap(), &rt.state.doc).into_iter().find(|h| h.0 == crate::edit::Handle::Aim).unwrap().1;
+    let to = pitch_px(&rt, [-18.0, 2.0]);
+    drag(&mut rt, tip, to);
+    let c = selected_cone(&rt);
+    assert!(c.direction.abs() < 2.0 && (c.length - 12.0).abs() < 0.6, "at the right-hand goal, 12 m: {c:?}");
+    let id = rt.state.selected.clone().unwrap();
+    let saved = rt.state.app.lock().unwrap().doc().annotation(&id).unwrap().clone();
+    assert!(matches!(&saved.shape, Shape::Cone(s) if s.spread == 80.0 && (s.length - c.length).abs() < 1e-9), "in the project: {saved:?}");
+    shot(&mut rt, "vision-cone");
+
+    // A click on another player: a cone like the last one, at the right-hand goal.
+    let other = pitch_px(&rt, [-10.0, -4.0]);
+    click_at(&mut rt, other);
+    let n = selected_cone(&rt);
+    assert_ne!(rt.state.selected.as_deref(), Some(id.as_str()));
+    assert_eq!((n.direction, n.spread, n.fade), (0.0, 80.0, 0.5));
+    assert!((n.length - c.length).abs() < 1e-9, "the last length: {n:?}");
+}

@@ -219,6 +219,10 @@ pub fn describe_drawing(g: &Gui, a: &Annotation) -> String {
             Some(p) => format!("Ring on {p}"),
             None => "Ring".into(),
         },
+        Shape::Cone(x) => match player_at(x.apex) {
+            Some(p) => format!("Vision cone of {p}"),
+            None => "Vision cone".into(),
+        },
         Shape::Distance(x) if metres => format!("Distance {:.1} m", len(x.from, x.to)),
         Shape::Distance(_) => "Distance".into(),
         Shape::Zone(x) => match (x.kind, x.points.as_slice()) {
@@ -385,7 +389,7 @@ fn swatches(current: football_notes_core::style::Color, key: &str, apply: fn(&st
 }
 
 /// Keys of the number fields beside the sliders; each keeps its typing state in `Gui::numbers`.
-pub const NUMBER_FIELDS: &[&str] = &["width", "opacity", "lift", "head", "radius", "font-size", "trail-fade"];
+pub const NUMBER_FIELDS: &[&str] = &["width", "opacity", "lift", "head", "radius", "font-size", "trail-fade", "direction", "spread", "length", "cone-fade", "cone-step"];
 
 /// How a slider and its number field show and set one value.
 pub struct Number {
@@ -442,6 +446,106 @@ pub fn number_row(g: &Gui, k: &Kit, n: Number) -> El {
     field(&format!("f-{key}"), n.name, row().gap(8.0).center_y().child(slider.grow(1.0).min_w(0.0)).child(number))
 }
 
+/// A vision cone's direction, spread, length and fade, with buttons to turn it.
+fn cone_controls(g: &Gui, x: &football_notes_core::annotation::Cone, pitch: bool, k: &Kit) -> Vec<El> {
+    // On the pitch angles go from +x towards the far touchline, anticlockwise as the main camera
+    // sees it; on the screen y points down, so they go clockwise.
+    let sign = if pitch { 1.0 } else { -1.0 };
+    // Turns by the step typed beside the buttons (`by` steps: +1 anticlockwise, -1 clockwise),
+    // or by `by` degrees when `whole` (Turn around).
+    let turn = |by: f64, whole: bool| {
+        move |g: &mut Gui| {
+            let step = if whole { by } else { by * sign * g.cone_step };
+            if let Some(Shape::Cone(c)) = g.selected_annotation().map(|a| &a.shape) {
+                let d = (c.direction + step).rem_euclid(360.0);
+                g.patch_selected(json!({"direction": round(d, 1)}), true);
+            }
+        }
+    };
+    let step = NumberField::new(&g.numbers["cone-step"])
+        .label("Turn by")
+        .range(0.1..=180.0)
+        .step(1.0)
+        .decimals(1)
+        .allow_empty(false)
+        .controlled_value(Some(g.cone_step))
+        .suffix(" °")
+        .on_edit(|g: &mut Gui| g.numbers.get_mut("cone-step").expect("the step field"))
+        .on_key(|_: &mut Gui, ev: &rune::KeyEvent, tx: &mut Tx| {
+            if matches!(ev.key, rune::Key::Enter) {
+                tx.blur();
+                return true;
+            }
+            false
+        })
+        .on_commit(|g: &mut Gui, v: Option<f64>| {
+            if let Some(v) = v {
+                g.cone_step = v;
+            }
+        })
+        .build(k)
+        .key("cone-step-number")
+        .w(76.0);
+    vec![
+        number_row(
+            g,
+            k,
+            Number {
+                key: "direction",
+                name: "Rotation",
+                value: round(x.direction.rem_euclid(360.0), 1),
+                slider: (0.0, 360.0, 5.0),
+                limits: (-360.0, 720.0),
+                decimals: 1,
+                unit: " °",
+                set: |g, v, done| g.patch_selected(json!({"direction": round(v.rem_euclid(360.0), 1)}), done),
+            },
+        ),
+        row()
+            .key("cone-turn")
+            .gap(6.0)
+            .center_y()
+            .child(Button::new("↺").on_press(turn(1.0, false)).help("Turn it anticlockwise by the degrees beside it").build(k).key("cone-left"))
+            .child(Button::new("↻").on_press(turn(-1.0, false)).help("Turn it clockwise by the degrees beside it").build(k).key("cone-right"))
+            .child(step)
+            .child(Button::new("Turn around").on_press(turn(180.0, true)).build(k).key("cone-back")),
+        small(if pitch { "Rotation: type the angle (0° looks at the right-hand goal, 90° at the far touchline), or turn it by the step beside ↺ ↻, or drag the dot at its far end." } else { "Rotation: type the angle (0° looks right, 90° down), or turn it by the step beside ↺ ↻, or drag the dot at its far end." }).wrap().key("cone-hint"),
+        number_row(
+            g,
+            k,
+            Number { key: "spread", name: "Spread", value: x.spread, slider: (10.0, 180.0, 5.0), limits: (5.0, 350.0), decimals: 0, unit: " °", set: |g, v, done| g.patch_selected(json!({"spread": v.round()}), done) },
+        ),
+        number_row(
+            g,
+            k,
+            Number {
+                key: "length",
+                name: "Length",
+                value: x.length,
+                slider: if pitch { (2.0, 40.0, 0.5) } else { (20.0, 1000.0, 10.0) },
+                limits: if pitch { (0.5, 120.0) } else { (5.0, 5000.0) },
+                decimals: if pitch { 1 } else { 0 },
+                unit: if pitch { " m" } else { " px" },
+                set: |g, v, done| g.patch_selected(json!({"length": round(v, 1)}), done),
+            },
+        ),
+        number_row(
+            g,
+            k,
+            Number {
+                key: "cone-fade",
+                name: "Fade",
+                value: (x.fade * 100.0).round(),
+                slider: (0.0, 100.0, 5.0),
+                limits: (0.0, 100.0),
+                decimals: 0,
+                unit: " %",
+                set: |g, v, done| g.patch_selected(json!({"fade": round(v / 100.0, 2)}), done),
+            },
+        ),
+    ]
+}
+
 fn round(v: f64, decimals: i32) -> f64 {
     let p = 10f64.powi(decimals);
     (v * p).round() / p
@@ -450,7 +554,8 @@ fn round(v: f64, decimals: i32) -> f64 {
 fn drawing_inspector(g: &Gui, a: &Annotation, k: &Kit) -> Vec<El> {
     let kind = a.shape.type_name();
     let pitch = a.space == Space::Pitch;
-    let mut out = vec![row().key("sel-head").gap(8.0).pb(12.0).center_y().child(text(capitalise(kind)).font(rune::TextStyle::new(15.0, 600.0)).color(text_color()).grow(1.0)).child(small(a.id.clone()))];
+    let title = if matches!(a.shape, Shape::Cone(_)) { "Vision cone".to_string() } else { capitalise(kind) };
+    let mut out = vec![row().key("sel-head").gap(8.0).pb(12.0).center_y().child(text(title).font(rune::TextStyle::new(15.0, 600.0)).color(text_color()).grow(1.0)).child(small(a.id.clone()))];
     // Style.
     let mut style = vec![field("f-color", "Colour", swatches(a.style.color, "color", |h| json!({"style": {"color": h}})))];
     let (lo, hi, step) = match (&a.shape, pitch) {
@@ -467,7 +572,12 @@ fn drawing_inspector(g: &Gui, a: &Annotation, k: &Kit) -> Vec<El> {
                 name: "Width",
                 value: a.style.width,
                 slider: (lo, hi, step),
-                limits: if pitch { (0.01, 5.0) } else { (0.5, 200.0) },
+                // A cone's sides may be left out (0).
+                limits: match (matches!(a.shape, Shape::Cone(_)), pitch) {
+                    (true, _) => (0.0, if pitch { 5.0 } else { 200.0 }),
+                    (false, true) => (0.01, 5.0),
+                    (false, false) => (0.5, 200.0),
+                },
                 decimals: if pitch { 2 } else { 1 },
                 unit: if pitch { " m" } else { " px" },
                 set: |g, v, done| g.patch_selected(json!({"style": {"width": round(v, 2)}}), done),
@@ -488,7 +598,8 @@ fn drawing_inspector(g: &Gui, a: &Annotation, k: &Kit) -> Vec<El> {
             set: |g, v, done| g.patch_selected(json!({"style": {"opacity": round(v / 100.0, 2)}}), done),
         },
     ));
-    style.push(
+    // (A vision cone lies flat on the grass, with no shadow.)
+    style.extend((!matches!(a.shape, Shape::Cone(_))).then(|| {
         Checkbox::new(a.style.shadow)
             .label("Shadow")
             .on_toggle(|g: &mut Gui| {
@@ -496,8 +607,8 @@ fn drawing_inspector(g: &Gui, a: &Annotation, k: &Kit) -> Vec<El> {
                 g.patch_selected(json!({"style": {"shadow": !on}}), true);
             })
             .build(k)
-            .key("f-shadow"),
-    );
+            .key("f-shadow")
+    }));
     if matches!(a.shape, Shape::Zone(_)) {
         style.push(field("f-fill", "Fill", swatches(a.style.fill.unwrap_or(a.style.color), "fill", |h| json!({"style": {"fill": format!("{h}55")}}))));
     }
@@ -565,6 +676,7 @@ fn drawing_inspector(g: &Gui, a: &Annotation, k: &Kit) -> Vec<El> {
                 set: |g, v, done| g.patch_selected(json!({"radius": round(v, 2)}), done),
             },
         )),
+        Shape::Cone(x) => shape.extend(cone_controls(g, x, pitch, k)),
         Shape::Label(x) => {
             shape.push(
                 TextInput::new(&g.label_text)

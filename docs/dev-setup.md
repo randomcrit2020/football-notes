@@ -241,7 +241,7 @@ Open (or drop on the window) a frame, a project, a gallery or a video. `--api PO
 the HTTP API and MCP (`/mcp`) on the open project, so an agent can work in the window while you
 watch; its changes show up straight away. `--models` and `--device` work as in the CLI.
 
-- **Editor:** tools on the left (V select, R ring, P pass, A run, W dribble, N line, Z zone,
+- **Editor:** tools on the left (V select, R ring, E vision cone, P pass, A run, W dribble, N line, Z zone,
   K link, D distance, T label, S spotlight, F freehand, C camera), inspector on the right. Drawings snap
   to a player's feet, are placed on the pitch when the camera is known, and can be dragged by
   their handles or moved whole. Click a player to change their team or give them a ring or a
@@ -284,6 +284,14 @@ watch; its changes show up straight away. `--models` and `--device` work as in t
   Actions, the right-click menu) puts one drawing's colour, width, opacity, shadow, fill and
   font on all the selected drawings in one undo step; between pitch and screen drawings the
   width and text size stay as they are.
+- **Vision cones (E):** drag from a player the way they look (a click points it at the right-hand
+  goal); a wedge on the grass, fading towards its far edge. The dot at the far end turns and
+  lengthens it, the one at the corner widens it; the inspector has rotation (typed degrees; ↺ / ↻
+  turn by a typed step, 15° at first; Turn around), spread, length and fade, as numbers. A new cone takes the last cone's
+  spread, length, fade and style. In a clip it stays where it is drawn (it shows where a player
+  looked at that moment), so it never follows a player. API: `"type":
+  "cone"` (`Cone` in `crates/core/src/annotation.rs`, painted by `cone` in
+  `crates/render/src/flatten.rs`).
 - **Exact numbers:** every slider in the inspector has a number box beside it (Enter applies,
   ↑ / ↓ step it); typed values may go past the slider's ends.
 - **"?" (bottom right, F1 or ?):** every feature and shortcut in one list.

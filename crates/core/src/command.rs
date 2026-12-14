@@ -626,6 +626,9 @@ fn validate(a: &Annotation) -> Result<(), CommandError> {
             }
         }
         Shape::Ellipse(x) if !(finite(&x.center) && x.radius > 0.0) => return bad("needs a centre and a positive radius"),
+        Shape::Cone(x) if !(finite(&x.apex) && x.direction.is_finite() && x.length > 0.0 && x.spread > 0.0 && x.spread < 360.0 && (0.0..=1.0).contains(&x.fade)) => {
+            return bad("needs an apex, a direction, a positive length, a spread between 0 and 360 degrees and a fade from 0 to 1");
+        }
         Shape::Zone(x) if x.kind == crate::annotation::ZoneKind::Polygon && !ok_points(&x.points, 3) => return bad("needs at least three points"),
         Shape::Zone(x) if x.kind != crate::annotation::ZoneKind::Polygon && !ok_points(&x.points, 2) => return bad("a rectangle or ellipse needs two opposite corners"),
         Shape::Link(x) if !ok_points(&x.points, 2) => return bad("needs at least two points"),

@@ -337,6 +337,8 @@ pub struct Gui {
     pub clipboard: Vec<football_notes_core::annotation::Annotation>,
     /// The look new drawings of each kind start with: the last one changed.
     pub remembered: crate::styles::Remembered,
+    /// How far the ↺ / ↻ buttons turn a vision cone, degrees.
+    pub cone_step: f64,
     /// A style taken with Copy style.
     pub copied_style: Option<crate::styles::Copied>,
     /// The number fields beside the inspector's sliders, by key.
@@ -421,6 +423,7 @@ impl Gui {
             clipboard: Vec::new(),
             remembered: Default::default(),
             copied_style: None,
+            cone_step: 15.0,
             numbers: crate::panels::NUMBER_FIELDS.iter().map(|k| (*k, rune_kit::NumberFieldState::new(None))).collect(),
             help_open: false,
             roster_open: None,
@@ -448,7 +451,7 @@ impl Gui {
         match name {
             "add_annotation" => crate::styles::apply(self, &mut args),
             "label_player" => crate::styles::apply_label(self, &mut args),
-            _ => {}
+            _ => crate::styles::on_update(self, name, &args),
         }
         self.busy.push(name.to_string());
         self.worker.submit(Job::Call { name: name.into(), args, after, quiet: false });
@@ -460,6 +463,7 @@ impl Gui {
     /// Like `exec`, without a busy marker or status line (small edits).
     /// [`exec_quiet`](Gui::exec_quiet), with something to do with the result.
     pub fn exec_quiet_then(&mut self, name: &str, args: Value, after: After) {
+        crate::styles::on_update(self, name, &args);
         self.worker.submit(Job::Call { name: name.into(), args, after: Some(after), quiet: true });
         if !self.worker.threaded() {
             self.drain();
@@ -467,6 +471,7 @@ impl Gui {
     }
 
     pub fn exec_quiet(&mut self, name: &str, args: Value) {
+        crate::styles::on_update(self, name, &args);
         self.worker.submit(Job::Call { name: name.into(), args, after: None, quiet: true });
         if !self.worker.threaded() {
             self.drain();
@@ -696,11 +701,6 @@ impl Gui {
             }
         }
         if send {
-            if crate::styles::changes_look(&patch)
-                && let Some(a) = self.doc.annotation(&id).cloned()
-            {
-                crate::styles::remember(self, &a);
-            }
             self.exec_quiet("update_annotation", json!({"id": id, "patch": patch}));
         }
     }

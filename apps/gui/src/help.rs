@@ -55,6 +55,8 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("Deselect, cancel", "Esc"),
             ("A ring's label follows the ring", "Drag the ring"),
             ("Name, spotlight or glow a ring", "Right-click it"),
+            ("Vision cone: where a player looks", "E, drag from them"),
+            ("Turn / widen a vision cone", "Drag its far dot / corner dot"),
             ("Ring and name a player at once", "Right-click them"),
         ],
     ),

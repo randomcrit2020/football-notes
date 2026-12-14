@@ -83,6 +83,7 @@ pub fn flatten(a: &Annotation, cam: Option<&Camera>, size: (u32, u32), fonts: &m
         Shape::Spotlight(x) => k.spotlight(x),
         Shape::Freehand(x) => k.freehand(x),
         Shape::Trail(x) => k.trail(x),
+        Shape::Cone(x) => k.cone(x),
     }
 }
 
@@ -299,6 +300,29 @@ impl Ctx<'_> {
         let ring = vec![outer, inner];
         self.outline(&ring, &mut out);
         out.push(Prim::FillEvenOdd { contours: ring, color: self.st.color, blur: 0.0 });
+        Ok(out)
+    }
+
+    /// A wedge on the grass, full at the player and fading towards the far edge, with its two
+    /// sides drawn as lines.
+    fn cone(&self, c: &annotation::Cone) -> Result<Vec<Prim>, String> {
+        let none = || "vision cone is outside the camera view".to_string();
+        let pts: Vec<V2> = c.outline(3.0).into_iter().map(v).collect();
+        let poly = self.polygon(&pts).ok_or_else(none)?;
+        let apex = self.m.map(v(c.apex), 0.0).ok_or_else(none)?;
+        let tip = self.m.map(v(c.tip()), 0.0).ok_or_else(none)?;
+        // Alpha falls linearly from the apex; at the far edge it is 1 - fade.
+        let fade = (c.fade > 0.0).then(|| [apex + (tip - apex) / c.fade.clamp(0.01, 1.0), apex]);
+        let mut out = vec![Prim::Fill { contours: vec![poly], color: self.st.fill.unwrap_or(self.st.color.faded(0.55)), fade, blur: 0.0 }];
+        if self.st.width > 0.0 {
+            let w = self.width();
+            let sides: Vec<Vec<P>> = [-c.spread / 2.0, c.spread / 2.0]
+                .iter()
+                .filter_map(|&a| self.ribbon(&Path::polyline(&[v(c.apex), v(c.at(a, c.length))], self.step()), |_| w, |_| 0.0))
+                .collect();
+            self.outline(&sides, &mut out);
+            out.push(Prim::Fill { contours: sides, color: self.st.color, fade, blur: 0.0 });
+        }
         Ok(out)
     }
 
@@ -552,6 +576,32 @@ mod tests {
     fn top_of(prims: &[Prim]) -> f64 {
         let Some(Prim::Fill { contours, .. }) = prims.last() else { panic!("no fill") };
         contours.iter().flatten().map(|p| p.y).fold(f64::INFINITY, f64::min)
+    }
+
+    #[test]
+    fn a_vision_cone_is_a_wedge_that_fades_from_the_player() {
+        let prims = arrow(r#"{"type":"cone","apex":[0,0],"direction":90,"spread":60,"length":20,"style":{"width":0.1}}"#);
+        let [Prim::Fill { contours: wedge, fade: Some([gone, full]), .. }, Prim::Fill { contours: sides, fade: Some(_), .. }] = prims.as_slice() else { panic!("{prims:?}") };
+        assert_eq!(sides.len(), 2, "its two sides");
+        let apex = cam().project(&Point3::new(0.0, 0.0, 0.0)).unwrap();
+        assert!((full.x - apex.x).abs() < 1e-6 && (full.y - apex.y).abs() < 1e-6, "full at the player");
+        // Looking at the far touchline: up the frame, and fading that way (past the far edge,
+        // since 0.75 leaves some at the edge).
+        let far = cam().project(&Point3::new(0.0, 20.0, 0.0)).unwrap();
+        assert!(far.y < apex.y && gone.y < far.y, "apex {apex:?} far {far:?} gone {gone:?}");
+        let top = wedge[0].iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
+        assert!(top < far.y + 1.0 && top > far.y - 30.0, "reaches 20 m: {top} vs {far:?}");
+        // Painted: strong at the player, faint at the far edge.
+        let mut pm = tiny_skia::Pixmap::new(960, 540).unwrap();
+        let g = crate::prim::Group { id: "c".into(), prims: prims.clone(), opacity: 1.0 };
+        crate::raster::paint_group(&mut pm, &g, &mut Fonts::empty()).unwrap();
+        let alpha = |p: P| pm.pixel(p.x as u32, p.y as u32).unwrap().alpha();
+        let near = apex + (far - apex) * 0.15;
+        let farther = apex + (far - apex) * 0.9;
+        assert!(alpha(near) > alpha(farther) + 30, "near {} far {}", alpha(near), alpha(farther));
+        // Width 0: no sides; fade 0: even.
+        let plain = arrow(r#"{"type":"cone","apex":[0,0],"direction":90,"fade":0,"style":{"width":0}}"#);
+        assert!(matches!(plain.as_slice(), [Prim::Fill { fade: None, .. }]));
     }
 
     #[test]

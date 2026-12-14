@@ -590,7 +590,7 @@ pub fn refix(before: &Document, doc: &mut Document, old: &ClipData, new: &ClipDa
     };
     for a in &mut doc.annotations {
         let Some(b) = before.annotation(&a.id) else { continue };
-        if a.space != Space::Pitch || matches!(a.shape, Shape::Trail(_)) {
+        if a.space != Space::Pitch || matches!(a.shape, Shape::Trail(_) | Shape::Cone(_)) {
             continue;
         }
         if !a.follow.is_empty() {
@@ -604,14 +604,14 @@ pub fn refix(before: &Document, doc: &mut Document, old: &ClipData, new: &ClipDa
 }
 
 /// After an edit of a clip's drawings (`before` → `doc`): a new ring, label or spotlight put on
-/// a followed player follows them; a following drawing dragged onto another player follows that
+/// a followed player follows them (a vision cone does not: it stays where it was drawn); a following drawing dragged onto another player follows that
 /// one from the frame shown on (fixing two players' tracks swapping), and trails that followed
 /// the same player as it change with it; trails are regrown.
 pub fn update_followers(before: &Document, doc: &mut Document, data: &ClipData) {
     let Some(frame) = doc.clip.as_ref().map(|c| c.frame) else { return };
     let mut changed: Vec<(Vec<FollowSpan>, Vec<FollowSpan>)> = Vec::new();
     for a in &mut doc.annotations {
-        if a.space != Space::Pitch || matches!(a.shape, Shape::Trail(_)) {
+        if a.space != Space::Pitch || matches!(a.shape, Shape::Trail(_) | Shape::Cone(_)) {
             continue;
         }
         // Several points: each follows its own player, unless the drawing follows one as a whole.
@@ -829,6 +829,12 @@ mod tests {
         add(&mut doc, &data, json!({"type": "ellipse", "center": [20.0, 20.0]}));
         assert_eq!(doc.annotations[0].follow, vec![FollowSpan { from: 0, track: 1 }]);
         assert!(doc.annotations[1].follow.is_empty(), "nobody near");
+        // A vision cone on the same player stays where it is drawn.
+        let mut with_cone = doc.clone();
+        add(&mut with_cone, &data, json!({"type": "cone", "apex": [-10.3, 0.2], "direction": 0.0}));
+        assert!(with_cone.annotations[2].follow.is_empty() && with_cone.annotations[2].follow_points.is_empty());
+        show_frame(&mut with_cone, &data, 50);
+        assert!(matches!(&with_cone.annotations[2].shape, Shape::Cone(c) if c.apex == [-10.3, 0.2]));
         let trail = trail_for(&doc.annotations[0], 10);
         doc.annotations.push(Annotation { id: "t".into(), ..trail });
 
