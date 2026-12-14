@@ -12,7 +12,7 @@
 
 <p align="center">
   <a href="LICENSE"><img alt="Licence: AGPL v3 or later" src="https://img.shields.io/badge/licence-AGPL--3.0--or--later-blue"></a>
-  <img alt="Version 0.1.0" src="https://img.shields.io/badge/version-0.1.0-informational">
+  <a href="https://github.com/randomcrit2020/football-notes/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/randomcrit2020/football-notes?label=download"></a>
   <img alt="Platform: Windows 10 and 11, 64-bit" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6">
   <img alt="Written in Rust" src="https://img.shields.io/badge/made%20with-Rust-B7410E">
   <img alt="API: MCP and HTTP" src="https://img.shields.io/badge/API-MCP%20%2B%20HTTP-6f42c1">
@@ -21,6 +21,7 @@
 <p align="center">
   <a href="#what-it-does">What it does</a> ·
   <a href="#install">Install</a> ·
+  <a href="#build-from-source">Build from source</a> ·
   <a href="#your-first-picture">First picture</a> ·
   <a href="#command-line-and-api">Command line and API</a> ·
   <a href="#licence-and-credits">Licence</a>
@@ -70,9 +71,35 @@ drawings; all rights stay with their owners.</sub>
 
 ## Install
 
-This is the first release (0.1.0). It is built from source on Windows 10 or 11 (64-bit); the
-code is cross-platform Rust, but other systems are untested. The steps below give you
-everything shown above; most of the time goes on downloads and the first compile.
+For Windows 10 and 11 (64-bit). Nothing else to install.
+
+1. Download **football-notes-0.1.0-windows-x64.zip** (720 MB) from the
+   [latest release](https://github.com/randomcrit2020/football-notes/releases/latest).
+2. Right-click the zip, choose **Extract All…**, and pick where to keep it (Documents is fine).
+3. Open the `football-notes` folder and double-click **football-notes-gui.exe**.
+
+The first time, Windows may say "Windows protected your PC", because this free app isn't signed
+by a company. Click **More info**, then **Run anyway**.
+
+Keep the folder's files together: the app finds its AI models in the `models` folder next to
+it. Any graphics card with DirectX 12 runs them; without one they run, more slowly, on the
+processor. Pin the app to the taskbar or Start to open it again.
+
+**Videos (optional).** Pictures work straight away. To open videos the app uses the free tool
+ffmpeg: open PowerShell from the Start menu, paste this line, press Enter, then restart
+football-notes.
+
+```powershell
+winget install --id Gyan.FFmpeg -e
+```
+
+**Updating.** Download the new zip and replace the folder. Your projects are saved next to your
+pictures, not in the app's folder.
+
+## Build from source
+
+To build it yourself or change it. The code is cross-platform Rust, but only Windows 10 and 11
+are tested. Most of the time goes on downloads and the first compile.
 
 ### What you end up with
 
@@ -226,6 +253,7 @@ cargo build --release
 ```
 
 The models only need making again when `models.toml` changes.
+
 ## Your first picture
 
 1. **Open…** a frame (PNG or JPEG), a video, or drop one on the window.
@@ -239,10 +267,13 @@ The models only need making again when `models.toml` changes.
 
 ## Command line and API
 
+`football-notes.exe`, next to the app, runs the same commands without the window. From
+PowerShell in the app's folder:
+
 ```powershell
-.\target\release\football-notes.exe calibrate frame.png --project-dir projects
-.\target\release\football-notes.exe render projects\frame.fnotes.json -o frame-marked.png
-.\target\release\football-notes.exe serve --port 7878            # HTTP API and MCP at /mcp
+.\football-notes.exe calibrate frame.png --project-dir projects
+.\football-notes.exe render projects\frame.fnotes.json -o frame-marked.png
+.\football-notes.exe serve --port 7878            # HTTP API and MCP at /mcp
 claude mcp add football-notes -- C:\path\to\football-notes.exe mcp
 ```
 
