@@ -225,8 +225,16 @@ pub enum AppCommand {
     ClipFrame { frame: usize },
     /// The clip: its frames, the frame shown, every player followed through it (track id, team,
     /// frames, where they are now: pitch metres, pixels and detection id) and which drawings
-    /// follow whom.
+    /// follow whom, and the hand fixes made to the tracking.
     ClipInfo,
+    /// For fixing the tracking of player `track` (fix_track): tracks that may be the same player
+    /// (the same team, before or after it, ending or starting near it: `join`), and tracks near
+    /// it in the frame shown that it may have swapped with (`swap`). Best first.
+    TrackCandidates { track: u32 },
+    /// Follows the players of the clip again from the people found in each frame (quick: the
+    /// models are not run again), with the current tracking, and rewrites the clip's data file.
+    /// Drawings keep following their players; the hand fixes are cleared, and undo starts afresh.
+    RetrackClip,
     /// Makes drawing `id` follow a player through the clip: track `track`, or the player nearest
     /// the drawing in the frame shown. (A drawing with several points put between players follows
     /// each of them point by point by itself, `follow_points`; this makes it move as a whole,
@@ -359,6 +367,10 @@ struct Frame {
 /// The open clip's data and frames.
 pub(crate) struct ClipCache {
     path: PathBuf,
+    /// As the data file has it.
+    raw: Arc<ClipData>,
+    /// With the project's hand fixes (`fixes`) made: what is shown.
+    fixes: Vec<football_notes_core::document::TrackFix>,
     data: Arc<ClipData>,
     frames: clip::Frames,
 }
@@ -476,19 +488,35 @@ impl App {
                     let house = self.gallery.as_ref().and_then(|g| g.session.gallery.house.label_template.clone());
                     obj.insert("default".into(), json!(house));
                 }
+                // A split's new track gets the next free id.
+                if name == "fix_track"
+                    && let Some(fix) = obj.get_mut("fix").and_then(Value::as_object_mut)
+                    && fix.get("kind").and_then(Value::as_str) == Some("split")
+                    && fix.get("new").and_then(Value::as_u64).unwrap_or(0) == 0
+                {
+                    let next = self.clip_data()?.next_track();
+                    fix.insert("new".into(), json!(next));
+                }
                 let cmd: Command = serde_json::from_value(Value::Object(obj)).map_err(bad)?;
                 let mutates = cmd.mutates();
                 let history = matches!(cmd, Command::Undo | Command::Redo);
                 let clip_frame = self.session.doc.clip.as_ref().map(|c| c.frame);
                 let before = (clip_frame.is_some() && mutates).then(|| self.session.doc.clone());
+                let shown = self.clip.as_ref().map(|c| c.data.clone());
                 let resp = self.session.dispatch(cmd)?;
-                // In a clip: undo keeps the frame shown; edits attach drawings to players.
+                // In a clip: undo keeps the frame shown; edits attach drawings to players; hand
+                // fixes to the players rebuild the tracks and move what follows them.
                 if let Some(f) = clip_frame
                     && self.session.doc.clip.is_some()
                     && let Ok(data) = self.clip_data()
                 {
+                    let fixes = |d: &Document| d.clip.as_ref().map(|c| c.fixes.clone());
                     if history {
                         clip::show_frame(&mut self.session.doc, &data, f);
+                    } else if let (Some(b), Some(old)) = (&before, &shown)
+                        && fixes(b) != fixes(&self.session.doc)
+                    {
+                        clip::refix(b, &mut self.session.doc, old, &data);
                     } else if let Some(b) = &before {
                         clip::update_followers(b, &mut self.session.doc, &data);
                     }
@@ -660,6 +688,8 @@ impl App {
             AppCommand::OpenClip { data, path, discard_changes } => self.open_clip(&absolute(Path::new(&data)), path.map(|p| absolute(Path::new(&p))), discard_changes),
             AppCommand::ClipFrame { frame } => self.clip_frame(frame),
             AppCommand::ClipInfo => self.clip_info(),
+            AppCommand::TrackCandidates { track } => self.track_candidates(track),
+            AppCommand::RetrackClip => self.retrack_clip(),
             AppCommand::FollowPlayer { id, track, from_here, stop, points, point } => match point {
                 Some(i) => self.follow_point(&id, i, track, from_here, stop),
                 None => self.follow_player(&id, track, from_here, stop, points),
@@ -672,12 +702,18 @@ impl App {
     pub fn clip_data(&mut self) -> Result<Arc<ClipData>, ApiError> {
         let path = self.session.doc.clip_data_path(self.project.as_deref()).ok_or_else(|| invalid("the project is not a clip: make one with make_clip"))?;
         if self.clip.as_ref().is_none_or(|c| c.path != path) {
-            let data = ClipData::load(&path).map_err(|e| ApiError::new(ErrorKind::NotFound, format!("{e:#}")))?;
+            let data = Arc::new(ClipData::load(&path).map_err(|e| ApiError::new(ErrorKind::NotFound, format!("{e:#}")))?);
             let video = self.media_path().unwrap_or_else(|| PathBuf::from(&data.video));
             let frames = clip::Frames::new(video, &data);
-            self.clip = Some(ClipCache { path, data: Arc::new(data), frames });
+            self.clip = Some(ClipCache { path, raw: data.clone(), fixes: Vec::new(), data, frames });
         }
-        Ok(self.clip.as_ref().expect("just loaded").data.clone())
+        let fixes = self.session.doc.clip.as_ref().map(|c| c.fixes.clone()).unwrap_or_default();
+        let cache = self.clip.as_mut().expect("just loaded");
+        if cache.fixes != fixes {
+            cache.data = Arc::new(cache.raw.with_fixes(&fixes));
+            cache.fixes = fixes;
+        }
+        Ok(cache.data.clone())
     }
 
     fn open_clip(&mut self, data_path: &Path, project: Option<PathBuf>, discard: bool) -> Result<Output, ApiError> {
@@ -690,7 +726,7 @@ impl App {
         let doc = Document {
             media: Some(Media { path: data.video.clone(), kind: MediaKind::Video, frame_time: None, source: None }),
             teams: data.teams.clone(),
-            clip: Some(football_notes_core::document::Clip { data: data_path.display().to_string(), from: data.from, to: data.to, fps: data.fps, frame: 0 }),
+            clip: Some(football_notes_core::document::Clip { data: data_path.display().to_string(), from: data.from, to: data.to, fps: data.fps, frame: 0, fixes: Vec::new() }),
             ..Document::default()
         };
         self.session = Session::new(doc);
@@ -773,6 +809,7 @@ impl App {
         value["camera_position"] = json!(data.camera_position.map(round2));
         value["tracks"] = json!(tracks);
         value["following"] = json!(following);
+        value["fixes"] = json!(doc.clip.as_ref().map(|c| c.fixes.clone()).unwrap_or_default());
         Ok(Output { value, image: None })
     }
 
@@ -857,6 +894,79 @@ impl App {
         a.follow_points = each.clone();
         self.session.dispatch(Command::ReplaceAnnotation { annotation: a })?;
         Ok(Output { value: json!({"id": id, "point": i, "follow_points": each}), image: None })
+    }
+
+    fn track_candidates(&mut self, id: u32) -> Result<Output, ApiError> {
+        let data = self.clip_data()?;
+        let frame = self.session.doc.clip.as_ref().expect("a clip").frame;
+        let t = data.track(id).ok_or_else(|| invalid(format!("no player track {id}: clip_info lists them")))?;
+        let d = |p: P2, q: P2| (p[0] - q[0]).hypot(p[1] - q[1]);
+        let secs = |frames: usize| round2(frames as f64 / data.fps);
+        let mut join: Vec<(f64, Value)> = data
+            .tracks
+            .iter()
+            .filter(|o| o.id != id && o.team == t.team)
+            .filter_map(|o| {
+                // Before it or after it, overlapping a little at most.
+                let (gap, dist, when) = if o.end() <= t.start + 10 && o.start < t.start {
+                    (t.start.saturating_sub(o.end()), d(o.held(t.start), t.path[0]), "before")
+                } else if o.start + 10 >= t.end() && o.end() > t.end() {
+                    (o.start.saturating_sub(t.end()), d(o.path[0], t.held(t.end())), "after")
+                } else {
+                    return None;
+                };
+                (dist <= 8.0 + 0.15 * gap as f64).then(|| (dist + 0.02 * gap as f64, json!({"track": o.id, "team": o.team, "frames": [o.start, o.end() - 1], "when": when, "gap_seconds": secs(gap), "distance": round2(dist)})))
+            })
+            .collect();
+        join.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let here = t.at(frame);
+        let mut swap: Vec<(f64, Value)> = match here {
+            Some(p) => data
+                .tracks
+                .iter()
+                .filter(|o| o.id != id)
+                .filter_map(|o| Some((d(o.at(frame)?, p), o)))
+                .filter(|(dist, _)| *dist <= 4.0)
+                .map(|(dist, o)| (dist, json!({"track": o.id, "team": o.team, "distance": round2(dist)})))
+                .collect(),
+            None => Vec::new(),
+        };
+        swap.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let take = |v: Vec<(f64, Value)>| v.into_iter().take(4).map(|x| x.1).collect::<Vec<_>>();
+        Ok(Output { value: json!({"track": id, "team": t.team, "frames": [t.start, t.end() - 1], "frame": frame, "join": take(join), "swap": take(swap)}), image: None })
+    }
+
+    fn retrack_clip(&mut self) -> Result<Output, ApiError> {
+        let old = self.clip_data()?;
+        let path = self.clip.as_ref().expect("loaded").path.clone();
+        let mut raw = (*self.clip.as_ref().expect("loaded").raw).clone();
+        let before_tracks = raw.tracks.len();
+        let map = raw.retrack();
+        raw.save(&path).map_err(|e| ApiError::new(ErrorKind::Failed, format!("{e:#}")))?;
+        let before = self.session.doc.clone();
+        let mut doc = before.clone();
+        let mut moved = 0;
+        for a in &mut doc.annotations {
+            for s in a.follow.iter_mut().chain(a.follow_points.iter_mut().flatten()) {
+                if let Some(&n) = map.get(&s.track) {
+                    moved += usize::from(n != s.track);
+                    s.track = n;
+                }
+            }
+        }
+        let cleared = doc.clip.as_ref().map_or(0, |c| c.fixes.len());
+        if let Some(c) = doc.clip.as_mut() {
+            c.fixes.clear();
+        }
+        self.clip = None;
+        self.session = Session::new(doc);
+        let data = self.clip_data()?;
+        clip::refix(&before, &mut self.session.doc, &old, &data);
+        let n = data.len();
+        Ok(Output {
+            value: json!({"tracks_before": before_tracks, "tracks": data.tracks.len(), "whole_clip_tracks": data.tracks.iter().filter(|t| t.start == 0 && t.end() == n).count(), "drawings_moved_to_new_ids": moved, "fixes_cleared": cleared}),
+            image: None,
+        })
     }
 
     fn export_clip(&mut self, path: Option<String>, from: Option<usize>, to: Option<usize>) -> Result<Output, ApiError> {

@@ -33,7 +33,7 @@ pub struct Tool {
     pub source: Source,
 }
 
-const READ_ONLY: &[&str] = &["list_annotations", "get_annotation", "list_detections", "get_document", "project_info", "pixel_to_pitch", "pitch_to_pixel", "gallery_info", "match_info", "camera_info", "parse_roster", "list_fonts", "find_shot", "clip_info"];
+const READ_ONLY: &[&str] = &["list_annotations", "get_annotation", "list_detections", "get_document", "project_info", "pixel_to_pitch", "pitch_to_pixel", "gallery_info", "match_info", "camera_info", "parse_roster", "list_fonts", "find_shot", "clip_info", "track_candidates"];
 
 /// Every command, document commands first.
 pub fn tools() -> &'static [Tool] {
@@ -106,17 +106,17 @@ mod tests {
         let names: Vec<&str> = tools().iter().map(|t| t.name.as_str()).collect();
         for want in [
             "new_project", "open_project", "save_project", "project_info", "calibrate", "detect_players", "render", "pixel_to_pitch", "pitch_to_pixel",
-            "add_annotation", "update_annotation", "replace_annotation", "delete_annotation", "delete_annotations", "join_links", "reorder_annotation", "clear_annotations", "set_calibration",
+            "add_annotation", "update_annotation", "replace_annotation", "delete_annotation", "delete_annotations", "join_links", "fix_track", "remove_track_fix", "reorder_annotation", "clear_annotations", "set_calibration",
             "set_media", "set_pitch_size", "set_theme", "set_detections", "set_teams", "assign_player", "delete_detection", "clear_detections",
             "set_occlusion", "list_annotations", "get_annotation", "list_detections", "get_document", "undo", "redo", "update_annotations",
             "new_gallery", "open_gallery", "save_gallery", "gallery_info", "update_gallery", "add_entry", "remove_entry", "move_entry", "set_caption",
             "open_entry", "set_house_style", "apply_house_style", "copy_annotations", "process_entries", "export_gallery", "undo_gallery", "redo_gallery",
             "load_match", "match_info", "unlink_match", "parse_roster", "set_roster", "label_player", "export_web", "camera_info", "adjust_camera", "install_font", "list_fonts", "set_match", "set_label_template",
-            "find_shot", "make_clip", "open_clip", "clip_frame", "clip_info", "follow_player", "export_clip",
+            "find_shot", "make_clip", "open_clip", "clip_frame", "clip_info", "follow_player", "export_clip", "track_candidates", "retrack_clip",
         ] {
             assert!(names.contains(&want), "{want} is missing");
         }
-        assert_eq!(names.len(), 71,"a new command needs adding to this list: {names:?}");
+        assert_eq!(names.len(), 75,"a new command needs adding to this list: {names:?}");
         for t in tools() {
             assert!(!t.description.is_empty(), "{} has no description", t.name);
             assert!(!t.input_schema.contains_key("command") && !t.input_schema["properties"].as_object().unwrap().contains_key("command"));

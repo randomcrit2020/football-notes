@@ -13,7 +13,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use football_notes_core::annotation::{Annotation, FollowSpan, P2, Shape, Space, Trail, track_at};
 use football_notes_core::camera::Camera;
-use football_notes_core::document::{Calibration, Document};
+use football_notes_core::document::{Calibration, Document, TrackFix};
 use football_notes_core::players::{Class, Detection, Team};
 use football_notes_media::{FrameReader, VideoWriter};
 use football_notes_render::occlusion::occlusion_mask;
@@ -78,6 +78,11 @@ pub struct ClipTrack {
     pub path: Vec<P2>,
 }
 
+/// The track a detection id `t<n>` names.
+pub fn track_number(id: &str) -> Option<u32> {
+    id.strip_prefix('t')?.parse().ok()
+}
+
 impl ClipTrack {
     /// One past the last frame.
     pub fn end(&self) -> usize {
@@ -118,6 +123,109 @@ impl ClipData {
 
     pub fn save(&self, path: &Path) -> Result<()> {
         std::fs::write(path, serde_json::to_vec(self)?).with_context(|| format!("writing {}", path.display()))
+    }
+
+    /// Follows the players again from the people found in each frame (quick: the models are not
+    /// run again). Returns which new track each old one mostly became.
+    pub fn retrack(&mut self) -> std::collections::HashMap<u32, u32> {
+        let old: Vec<Vec<String>> = self.detections.iter().map(|f| f.iter().map(|d| d.id.clone()).collect()).collect();
+        self.tracks = follow_players(&mut self.detections);
+        let mut votes: std::collections::HashMap<(u32, u32), usize> = std::collections::HashMap::new();
+        for (f, ids) in old.iter().enumerate() {
+            for (j, id) in ids.iter().enumerate() {
+                if let (Some(a), Some(b)) = (track_number(id), self.detections[f].get(j).and_then(|d| track_number(&d.id))) {
+                    *votes.entry((a, b)).or_default() += 1;
+                }
+            }
+        }
+        let mut map: std::collections::HashMap<u32, (u32, usize)> = std::collections::HashMap::new();
+        for ((a, b), n) in votes {
+            let e = map.entry(a).or_insert((b, 0));
+            if n > e.1 {
+                *e = (b, n);
+            }
+        }
+        map.into_iter().map(|(a, (b, _))| (a, b)).collect()
+    }
+
+    /// The clip with hand corrections made (`fixes`, in order): the people found are given to
+    /// the right track in each frame, and the tracks they change are rebuilt from where those
+    /// people stand (so routes and following drawings take the corrected way).
+    pub fn with_fixes(&self, fixes: &[TrackFix]) -> ClipData {
+        let mut out = self.clone();
+        if fixes.is_empty() {
+            return out;
+        }
+        let mut touched = std::collections::BTreeSet::new();
+        let name = |t: u32| format!("t{t}");
+        for fix in fixes {
+            touched.extend(match *fix {
+                TrackFix::Join { track, into } => [track, into],
+                TrackFix::Swap { a, b, .. } => [a, b],
+                TrackFix::Split { track, new, .. } => [track, new],
+            });
+            for (f, frame) in out.detections.iter_mut().enumerate() {
+                match *fix {
+                    TrackFix::Join { track, into } => {
+                        let has = frame.iter().any(|d| d.id == name(into));
+                        for d in frame.iter_mut().filter(|d| d.id == name(track)) {
+                            // Both found in one frame: the one already there stays theirs.
+                            d.id = if has { String::new() } else { name(into) };
+                        }
+                    }
+                    TrackFix::Swap { a, b, from } if f >= from => {
+                        for d in frame.iter_mut() {
+                            if d.id == name(a) {
+                                d.id = name(b);
+                            } else if d.id == name(b) {
+                                d.id = name(a);
+                            }
+                        }
+                    }
+                    TrackFix::Split { track, from, new } if f >= from => {
+                        for d in frame.iter_mut().filter(|d| d.id == name(track)) {
+                            d.id = name(new);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for id in touched {
+            let team = self.track(id).and_then(|t| t.team.clone());
+            out.tracks.retain(|t| t.id != id);
+            let seen: Vec<(usize, P2, Option<String>)> = out
+                .detections
+                .iter()
+                .enumerate()
+                .filter_map(|(f, frame)| frame.iter().find(|d| d.id == name(id)).and_then(|d| Some((f, d.pitch?, d.team.clone()))))
+                .collect();
+            let (Some(first), Some(last)) = (seen.first(), seen.last()) else { continue };
+            let (start, end) = (first.0, last.0 + 1);
+            let mut raw = vec![None; end - start];
+            for (f, p, _) in &seen {
+                raw[f - start] = Some(*p);
+            }
+            let team = team.or_else(|| {
+                let mut votes: Vec<(String, usize)> = Vec::new();
+                for t in seen.iter().filter_map(|s| s.2.clone()) {
+                    match votes.iter_mut().find(|(x, _)| *x == t) {
+                        Some((_, n)) => *n += 1,
+                        None => votes.push((t, 1)),
+                    }
+                }
+                votes.into_iter().max_by_key(|(_, n)| *n).map(|(t, _)| t)
+            });
+            let path = track::smooth_path(&raw, track::Options::default().smooth_sigma).into_iter().map(|p| [(p[0] * 1000.0).round() / 1000.0, (p[1] * 1000.0).round() / 1000.0]).collect();
+            out.tracks.push(ClipTrack { id, team, start, path });
+        }
+        out.tracks.sort_by_key(|t| t.id);
+        out
+    }
+
+    /// An id for a new track (one past the highest).
+    pub fn next_track(&self) -> u32 {
+        self.tracks.iter().map(|t| t.id).max().unwrap_or(0) + 1
     }
 
     /// The player nearest `p` (metres) at `frame`, if one is within `reach` metres.
@@ -282,39 +390,12 @@ pub fn solve(video: &Path, an: &Analysis, progress: OnProgress) -> Result<(ClipD
 
     // The players, on the pitch, followed from frame to frame.
     let mut detections = an.detections.clone();
-    let mut spot_of: Vec<Vec<usize>> = Vec::with_capacity(n);
-    let spots: Vec<Vec<Spot>> = (0..n)
-        .map(|i| {
-            let mut idx = Vec::new();
-            let mut s = Vec::new();
-            if let Some(cam) = cams.camera(i) {
-                for (j, d) in detections[i].iter_mut().enumerate() {
-                    let Some(p) = cam.unproject_to_height(Point2::new(d.foot[0], d.foot[1]), 0.0) else {
-                        d.pitch = None;
-                        continue;
-                    };
-                    d.pitch = Some([p.x, p.y]);
-                    if d.class == Class::Person {
-                        idx.push(j);
-                        s.push(Spot { pitch: [p.x, p.y], team: d.team.clone(), score: d.score });
-                    }
-                }
-            }
-            spot_of.push(idx);
-            s
-        })
-        .collect();
-    let found = track::track(&spots, track::Options::default());
-    for t in &found {
-        for f in t.start..t.end() {
-            if let Some(j) = t.spot_at(f)
-                && let Some(&k) = spot_of[f].get(j)
-            {
-                detections[f][k].id = format!("t{}", t.id);
-            }
+    for (i, frame) in detections.iter_mut().enumerate() {
+        for d in frame.iter_mut() {
+            d.pitch = cams.camera(i).and_then(|cam| cam.unproject_to_height(Point2::new(d.foot[0], d.foot[1]), 0.0)).map(|p| [p.x, p.y]);
         }
     }
-    let tracks: Vec<ClipTrack> = found.iter().map(|t| ClipTrack { id: t.id as u32, team: t.team.clone(), start: t.start, path: t.path.iter().map(|p| [(p[0] * 1000.0).round() / 1000.0, (p[1] * 1000.0).round() / 1000.0]).collect() }).collect();
+    let tracks = follow_players(&mut detections);
 
     let own: Vec<Option<Camera>> = an.frames.iter().map(|f| f.calibration.as_ref().map(|c| c.camera)).collect();
     let report = Report {
@@ -337,6 +418,42 @@ pub fn solve(video: &Path, an: &Analysis, progress: OnProgress) -> Result<(ClipD
     };
     let data = ClipData { video: an.video.clone(), from: an.from, to: an.to, size: an.size, fps: an.fps, camera_position: cams.center, cameras: cams.cameras.clone(), detections, teams: an.teams.clone(), tracks };
     Ok((data, report))
+}
+
+/// Follows the people of every frame (their `pitch` places) from frame to frame: each one followed
+/// gets the id `t<track>`, and the tracks are returned. Ids given by an earlier run are taken away
+/// first.
+pub fn follow_players(detections: &mut [Vec<Detection>]) -> Vec<ClipTrack> {
+    let mut spot_of: Vec<Vec<usize>> = Vec::with_capacity(detections.len());
+    let spots: Vec<Vec<Spot>> = detections
+        .iter_mut()
+        .map(|frame| {
+            let mut idx = Vec::new();
+            let mut s = Vec::new();
+            for (j, d) in frame.iter_mut().enumerate() {
+                if d.id.starts_with('t') && d.id[1..].parse::<u32>().is_ok() {
+                    d.id.clear();
+                }
+                if let (Some(p), Class::Person) = (d.pitch, d.class) {
+                    idx.push(j);
+                    s.push(Spot { pitch: p, team: d.team.clone(), score: d.score });
+                }
+            }
+            spot_of.push(idx);
+            s
+        })
+        .collect();
+    let found = track::track(&spots, track::Options::default());
+    for t in &found {
+        for f in t.start..t.end() {
+            if let Some(j) = t.spot_at(f)
+                && let Some(&k) = spot_of[f].get(j)
+            {
+                detections[f][k].id = format!("t{}", t.id);
+            }
+        }
+    }
+    found.iter().map(|t| ClipTrack { id: t.id as u32, team: t.team.clone(), start: t.start, path: t.path.iter().map(|p| [(p[0] * 1000.0).round() / 1000.0, (p[1] * 1000.0).round() / 1000.0]).collect() }).collect()
 }
 
 /// The shot of `video` around frame `at`: from the last hard cut before it to the next one after
@@ -460,6 +577,30 @@ pub fn show_frame(doc: &mut Document, data: &ClipData, frame: usize) {
             }
         }
     }
+}
+
+/// After the clip's players were corrected (`old` → `new`, and `before` → `doc` for who each
+/// drawing follows): drawings that follow a player whose place in the frame shown changed move
+/// with them, and the frame is shown again with the corrected players and routes.
+pub fn refix(before: &Document, doc: &mut Document, old: &ClipData, new: &ClipData) {
+    let Some(frame) = doc.clip.as_ref().map(|c| c.frame) else { return };
+    let step = |a: &[FollowSpan], b: &[FollowSpan]| match (old.follow_position(a, frame), new.follow_position(b, frame)) {
+        (Some(p), Some(q)) => [q[0] - p[0], q[1] - p[1]],
+        _ => [0.0, 0.0],
+    };
+    for a in &mut doc.annotations {
+        let Some(b) = before.annotation(&a.id) else { continue };
+        if a.space != Space::Pitch || matches!(a.shape, Shape::Trail(_)) {
+            continue;
+        }
+        if !a.follow.is_empty() {
+            a.translate(step(&b.follow, &a.follow));
+        } else if !a.follow_points.is_empty() && a.follow_points.len() == b.follow_points.len() {
+            let steps: Vec<P2> = b.follow_points.iter().zip(&a.follow_points).map(|(x, y)| step(x, y)).collect();
+            a.move_pins(&steps);
+        }
+    }
+    show_frame(doc, new, frame);
 }
 
 /// After an edit of a clip's drawings (`before` → `doc`): a new ring, label or spotlight put on
@@ -665,7 +806,7 @@ mod tests {
     pub(crate) fn doc(data: &ClipData) -> Document {
         let mut doc = Document {
             media: Some(Media { path: data.video.clone(), kind: MediaKind::Video, frame_time: None, source: None }),
-            clip: Some(Clip { data: "clip.clip.json".into(), from: data.from, to: data.to, fps: data.fps, frame: 0 }),
+            clip: Some(Clip { data: "clip.clip.json".into(), from: data.from, to: data.to, fps: data.fps, frame: 0, fixes: Vec::new() }),
             ..Document::default()
         };
         show_frame(&mut doc, data, 0);
@@ -798,6 +939,117 @@ mod tests {
         show_frame(&mut doc, &data, 0);
         let Shape::Zone(z) = &doc.annotations[1].shape else { panic!() };
         assert_eq!(z.points[0], [0.0, -15.0]);
+    }
+
+    /// `CLIP_DATA=<a .clip.json> cargo test -p football-notes-api retrack_real -- --ignored --nocapture`:
+    /// follows the players of a real clip again and lists pairs of tracks that look like one
+    /// player followed twice.
+    #[test]
+    #[ignore]
+    fn retrack_real() {
+        let Ok(path) = std::env::var("CLIP_DATA") else { return };
+        let mut data = ClipData::load(Path::new(&path)).unwrap();
+        let twins = |d: &ClipData| {
+            let mut out = Vec::new();
+            for a in &d.tracks {
+                for b in d.tracks.iter().filter(|b| b.id > a.id && b.team == a.team) {
+                    let (from, to) = (a.start.max(b.start), a.end().min(b.end()));
+                    if to < from + 20 {
+                        continue;
+                    }
+                    let mean = (from..to).map(|f| (a.held(f)[0] - b.held(f)[0]).hypot(a.held(f)[1] - b.held(f)[1])).sum::<f64>() / (to - from) as f64;
+                    // Frames both are seen in, and how far apart they are then.
+                    let (sa, sb) = (format!("t{}", a.id), format!("t{}", b.id));
+                    let both: Vec<f64> = (from..to)
+                        .filter_map(|f| {
+                            let p = d.detections[f].iter().find(|x| x.id == sa)?.pitch?;
+                            let q = d.detections[f].iter().find(|x| x.id == sb)?.pitch?;
+                            Some((p[0] - q[0]).hypot(p[1] - q[1]))
+                        })
+                        .collect();
+                    let together = both.iter().sum::<f64>() / both.len().max(1) as f64;
+                    let turns = both.len() <= ((to - from) / 10).max(2);
+                    let apart = both.len() >= 3 && together > 1.2;
+                    if !apart && (mean < 1.0 || (turns && mean < 1.6)) {
+                        out.push((a.id, b.id, from, to, (mean * 100.0).round() / 100.0, both.len(), (together * 100.0).round() / 100.0));
+                    }
+                }
+            }
+            out
+        };
+        let before = (data.tracks.len(), twins(&data));
+        let map = data.retrack();
+        let n = data.len();
+        let whole = data.tracks.iter().filter(|t| t.start == 0 && t.end() == n).count();
+        println!("before: {} tracks, twins {:?}", before.0, before.1);
+        println!("after: {} tracks ({} whole clip), twins {:?}", data.tracks.len(), whole, twins(&data));
+        let mut m: Vec<_> = map.into_iter().collect();
+        m.sort();
+        println!("old -> new: {m:?}");
+        if let Ok(out) = std::env::var("CLIP_OUT") {
+            data.save(Path::new(&out)).unwrap();
+        }
+        // Left for a person to judge: pairs that might be one player. None may be plainly one.
+        assert!(twins(&data).iter().all(|t| t.4 > 0.8), "{:?}", twins(&data));
+    }
+
+    /// Two players with the tracking's mistakes: P (y = 0) is lost for frames 50–54 and comes back
+    /// as track 3; from frame 70 tracks 1 and 2 have swapped them.
+    fn mistaken() -> ClipData {
+        let mut data = data();
+        let det = |id: String, p: P2| serde_json::from_value::<Detection>(json!({"id": id, "class": "person", "score": 0.9, "bbox": [0, 0, 1, 1], "foot": [0, 0], "pitch": p, "team": "a"})).unwrap();
+        for (f, slot) in data.detections.iter_mut().enumerate() {
+            let x = -10.0 + 0.2 * f as f64;
+            let (p, q) = (if f >= 70 { "t2" } else if f >= 55 { "t3" } else { "t1" }, if f >= 70 { "t3" } else { "t2" });
+            let mut frame = vec![det(q.into(), [x, 5.0])];
+            if !(50..55).contains(&f) {
+                frame.push(det(p.into(), [x, 0.0]));
+            }
+            *slot = frame;
+        }
+        // Each track as the tracker left it.
+        let fixed = data.with_fixes(&(1..=3).map(|track| TrackFix::Split { track, from: 1000, new: 9 }).collect::<Vec<_>>());
+        data.tracks = (1..=3).filter_map(|id| fixed.track(id).cloned()).collect();
+        data
+    }
+
+    #[test]
+    fn fixing_the_tracking_rebuilds_the_paths_and_moves_the_drawings() {
+        let data = mistaken();
+        assert_eq!((data.track(1).unwrap().start, data.track(1).unwrap().end()), (0, 50));
+        // P really is: track 1, then 3 (lost and found), then 2 (swapped).
+        let fixes = vec![TrackFix::Swap { a: 2, b: 3, from: 70 }, TrackFix::Join { track: 3, into: 1 }];
+        let fixed = data.with_fixes(&fixes);
+        let p = fixed.track(1).unwrap();
+        assert_eq!((p.start, p.end()), (0, 100), "P is track 1 the whole clip");
+        assert!(fixed.track(3).is_none());
+        for f in [10, 52, 60, 90] {
+            let at = p.at(f).unwrap();
+            assert!((at[0] - (-10.0 + 0.2 * f as f64)).abs() < 0.05 && at[1].abs() < 0.05, "frame {f}: {at:?}");
+            let q = fixed.track(2).unwrap().at(f).unwrap();
+            assert!((q[1] - 5.0).abs() < 0.05, "Q stays track 2: frame {f}: {q:?}");
+        }
+
+        // In a project: a ring on P at frame 60 followed track 3; after the fixes it follows
+        // track 1 and is still on P, and a trail behind P grows through the whole clip.
+        let mut doc = doc(&data);
+        show_frame(&mut doc, &data, 60);
+        add(&mut doc, &data, json!({"type": "ellipse", "center": [2.0, 0.0]}));
+        assert_eq!(doc.annotations[0].follow, vec![FollowSpan { from: 0, track: 3 }]);
+        let mut session = football_notes_core::command::Session::new(doc);
+        for fix in &fixes {
+            let before = session.doc.clone();
+            let old = data.with_fixes(&before.clip.as_ref().unwrap().fixes);
+            session.dispatch(football_notes_core::command::Command::FixTrack { fix: fix.clone() }).unwrap();
+            let new = data.with_fixes(&session.doc.clip.as_ref().unwrap().fixes);
+            refix(&before, &mut session.doc, &old, &new);
+        }
+        let doc = &mut session.doc;
+        assert_eq!(doc.annotations[0].follow, vec![FollowSpan { from: 0, track: 1 }]);
+        show_frame(doc, &fixed, 90);
+        let Shape::Ellipse(e) = &doc.annotations[0].shape else { panic!() };
+        // (Within the offset the ring had from the wrong track where it was put.)
+        assert!((e.center[0] - 8.0).abs() < 0.15 && e.center[1].abs() < 0.15, "on P at frame 90: {:?}", e.center);
     }
 
     #[test]

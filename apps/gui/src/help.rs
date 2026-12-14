@@ -77,6 +77,7 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("A drawing on empty grass stays on that spot", "Draw there"),
             ("Point on a player: round handle; on the pitch: square", "Select the drawing"),
             ("Put a point on a player or the pitch", "Right-click it / Player, Pitch"),
+            ("Fix a player whose id changed or swapped", "Click them, Tracking"),
             ("Paint their route on the grass", "Select it, Paint their route"),
             ("Move it to the right player after a swap", "Drag it onto them"),
             ("Write the clip as a video", "Export video…"),

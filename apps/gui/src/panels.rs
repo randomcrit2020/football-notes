@@ -787,6 +787,7 @@ fn player_inspector(g: &Gui, d: &football_notes_core::players::Detection, k: &Ki
             .key("quick-name"),
     ];
     let mut out = vec![section("s-player", "Player", info)];
+    out.extend(crate::clip_view::track_section(g, d, k));
     out.extend(crate::match_view::roster_section(g, d, k));
     out.push(section("s-team", "Team", [col().key("team-buttons").gap(6.0).children(teams)]));
     out.push(section("s-quick", "Draw", [row().key("quick").gap(6.0).children(quick)]));
@@ -821,7 +822,11 @@ fn frame_inspector(g: &Gui, k: &Kit) -> Vec<El> {
             [
                 small(format!("{} frames, {:.1} s, from video frame {}. Space plays it; , and . step one frame.", c.len(), c.len() as f64 / c.fps, c.from)).wrap(),
                 small("Drawings stay on the grass as the camera moves. A ring, label or spotlight put on a player follows them, and arrow ends, link points and zone corners put on players follow those players. Select a drawing to paint a player's route behind them, or to move it to another player where the tracking swapped two.").wrap(),
-            ],
+                small("Tracking wrong somewhere? Click the player (I shows every id): their Tracking section joins tracks that are one player, or swaps two from that frame.").wrap(),
+            ]
+            .into_iter()
+            .chain(crate::clip_view::fixes_list(g, k))
+            .collect::<Vec<_>>(),
         ),
         None => section("s-frame", "Frame", frame),
     };

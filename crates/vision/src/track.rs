@@ -77,11 +77,19 @@ pub struct Options {
     /// between them (metres).
     pub stitch_reach: f64,
     pub stitch_speed: f64,
+    /// Two spots of one frame this close (metres), of the same team, are one player found twice
+    /// (a second box when someone runs across them): the weaker is left out.
+    pub duplicate: f64,
+    /// Two tracks of the same team that stay this close on average (metres) for at least
+    /// `twin_frames` frames together are one player followed twice, and become one.
+    pub twin_mean: f64,
+    pub twin_max: f64,
+    pub twin_frames: usize,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { gate: 1.2, gate_growth: 0.08, max_gate: 4.0, team_penalty: 1.0, max_missed: 45, min_hits: 20, start_score: 0.35, smooth_sigma: 12.0, rescue_gate: 3.0, stitch_gap: 120, stitch_reach: 1.5, stitch_speed: 0.1 }
+        Options { gate: 1.2, gate_growth: 0.08, max_gate: 4.0, team_penalty: 1.0, max_missed: 45, min_hits: 20, start_score: 0.35, smooth_sigma: 12.0, rescue_gate: 3.0, stitch_gap: 120, stitch_reach: 1.5, stitch_speed: 0.1, duplicate: 0.6, twin_mean: 0.8, twin_max: 1.6, twin_frames: 20 }
     }
 }
 
@@ -116,6 +124,16 @@ pub fn track(frames: &[Vec<Spot>], opts: Options) -> Vec<Track> {
     let mut live: Vec<Live> = Vec::new();
     let mut done: Vec<Live> = Vec::new();
     for (f, spots) in frames.iter().enumerate() {
+        let compatible = |a: &Option<String>, b: &Option<String>| a.is_none() || b.is_none() || a == b;
+        let dist = |p: [f64; 2], q: [f64; 2]| ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2)).sqrt();
+        // One player found twice: the weaker box is left out.
+        let duplicate: Vec<bool> = (0..spots.len())
+            .map(|j| {
+                spots.iter().enumerate().any(|(k, s)| {
+                    k != j && compatible(&s.team, &spots[j].team) && dist(s.pitch, spots[j].pitch) < opts.duplicate && (s.score > spots[j].score || (s.score == spots[j].score && k < j))
+                })
+            })
+            .collect();
         // Every pair within reach, cheapest first.
         let mut pairs: Vec<(f64, usize, usize)> = Vec::new();
         for (k, t) in live.iter().enumerate() {
@@ -133,7 +151,7 @@ pub fn track(frames: &[Vec<Spot>], opts: Options) -> Vec<Track> {
         }
         pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut track_taken = vec![false; live.len()];
-        let mut spot_taken = vec![false; spots.len()];
+        let mut spot_taken = duplicate.clone();
         for (_, k, j) in pairs {
             if track_taken[k] || spot_taken[j] {
                 continue;
@@ -191,7 +209,10 @@ pub fn track(frames: &[Vec<Spot>], opts: Options) -> Vec<Track> {
         done.extend(ended);
         live = going;
         for (j, s) in spots.iter().enumerate() {
-            if !spot_taken[j] && s.score >= opts.start_score {
+            // Right next to a player already followed, of the same team: them again, not a new
+            // player (it would follow them as a twin and take turns with their track).
+            let followed = live.iter().any(|t| t.missed == 0 && compatible(&t.team().map(String::from), &s.team) && dist(t.pos, s.pitch) < 2.0 * opts.duplicate);
+            if !spot_taken[j] && !followed && s.score >= opts.start_score {
                 let mut t = Live { team_votes: Vec::new(), start: f, spots: vec![Some(j)], raw: vec![Some(s.pitch)], pos: s.pitch, vel: [0.0; 2], missed: 0 };
                 t.vote(&s.team);
                 live.push(t);
@@ -205,7 +226,11 @@ pub fn track(frames: &[Vec<Spot>], opts: Options) -> Vec<Track> {
             t.raw.pop();
         }
     }
+    // Twins first (so a twin can't be joined on to someone else), then broken tracks, then twins
+    // again: a track joined across a gap may now share it with the one that saw the player then.
+    let done = merge_twins(done, &opts);
     let done = stitch(done, &opts);
+    let done = merge_twins(done, &opts);
     let mut out: Vec<Track> = done
         .into_iter()
         .filter_map(|t| {
@@ -218,6 +243,125 @@ pub fn track(frames: &[Vec<Spot>], opts: Options) -> Vec<Track> {
         t.id = i + 1;
     }
     out
+}
+
+/// Each frame's position from `start` on: where it was seen, with gaps filled by straight lines.
+fn filled(raw: &[Option<[f64; 2]>]) -> Vec<Option<[f64; 2]>> {
+    let mut out = raw.to_vec();
+    let known: Vec<usize> = (0..raw.len()).filter(|&i| raw[i].is_some()).collect();
+    for w in known.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let (pa, pb) = (raw[a].expect("known"), raw[b].expect("known"));
+        for (i, slot) in out.iter_mut().enumerate().take(b).skip(a + 1) {
+            let t = (i - a) as f64 / (b - a) as f64;
+            *slot = Some([pa[0] + (pb[0] - pa[0]) * t, pa[1] + (pb[1] - pa[1]) * t]);
+        }
+    }
+    out
+}
+
+/// Joins tracks that follow one player at the same time (a second box started a second track,
+/// and the two took turns): same team, close together all the time they share. Closest first.
+fn merge_twins(mut tracks: Vec<Live>, opts: &Options) -> Vec<Live> {
+    loop {
+        let fills: Vec<Vec<Option<[f64; 2]>>> = tracks.iter().map(|t| filled(&t.raw)).collect();
+        let mut best: Option<(f64, usize, usize)> = None;
+        for a in 0..tracks.len() {
+            for b in a + 1..tracks.len() {
+                let (ta, tb) = (&tracks[a], &tracks[b]);
+                if ta.team() != tb.team() {
+                    continue;
+                }
+                let (from, to) = (ta.start.max(tb.start), (ta.start + ta.raw.len()).min(tb.start + tb.raw.len()));
+                let (mut sum, mut n, mut max) = (0.0, 0usize, 0.0f64);
+                // Frames both were seen in, and how far apart they were then.
+                let (mut co, mut co_sum) = (0usize, 0.0);
+                let d = |p: [f64; 2], q: [f64; 2]| ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2)).sqrt();
+                for f in from..to {
+                    if let (Some(p), Some(q)) = (fills[a][f - ta.start], fills[b][f - tb.start]) {
+                        sum += d(p, q);
+                        max = max.max(d(p, q));
+                        n += 1;
+                    }
+                    if let (Some(p), Some(q)) = (ta.raw[f - ta.start], tb.raw[f - tb.start]) {
+                        co += 1;
+                        co_sum += d(p, q);
+                    }
+                }
+                if n < opts.twin_frames {
+                    continue;
+                }
+                let mean = sum / n as f64;
+                // Two people seen side by side are two players, however close they keep.
+                if co >= 3 && co_sum / co as f64 > 2.0 * opts.duplicate {
+                    continue;
+                }
+                // Close the whole time; or hardly ever seen at once (they take turns on one
+                // player: a second box a little off the first, or the feet of a box that covers
+                // two people jumping between them).
+                let close = mean <= opts.twin_mean && max <= opts.twin_max;
+                let turns = co <= (n / 10).max(2) && mean <= 2.0 * opts.twin_mean && max <= 2.0 * opts.twin_max;
+                // Or one saw the player while the other lost them: it fits in the other's gap,
+                // starting near where they were last seen and ending near where they are seen
+                // again.
+                let fills_gap = co <= (n / 10).max(2) && (fits_in_gap(tb, ta, opts) || fits_in_gap(ta, tb, opts));
+                if !close && !turns && !fills_gap {
+                    continue;
+                }
+                if best.is_none_or(|x| mean < x.0) {
+                    best = Some((mean, a, b));
+                }
+            }
+        }
+        let Some((_, a, b)) = best else { return tracks };
+        let tb = tracks.remove(b);
+        let ta = &mut tracks[a];
+        let start = ta.start.min(tb.start);
+        let end = (ta.start + ta.raw.len()).max(tb.start + tb.raw.len());
+        let mut spots = Vec::with_capacity(end - start);
+        let mut raw = Vec::with_capacity(end - start);
+        for f in start..end {
+            let get = |t: &Live| f.checked_sub(t.start).and_then(|i| t.spots.get(i).copied().flatten().map(|s| (s, t.raw[i].expect("seen"))));
+            let (sa, sb) = (get(ta), get(&tb));
+            spots.push(sa.or(sb).map(|x| x.0));
+            raw.push(match (sa, sb) {
+                (Some((_, p)), Some((_, q))) => Some([(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0]),
+                (x, y) => x.or(y).map(|x| x.1),
+            });
+        }
+        ta.start = start;
+        ta.spots = spots;
+        ta.raw = raw;
+        for (team, n) in tb.team_votes {
+            match ta.team_votes.iter_mut().find(|(x, _)| *x == team) {
+                Some((_, m)) => *m += n,
+                None => ta.team_votes.push((team, n)),
+            }
+        }
+    }
+}
+
+/// Whether `inner` (wholly inside `outer`'s frames) follows on from where `outer` was last seen
+/// before it and leads on to where `outer` is seen again after it.
+fn fits_in_gap(inner: &Live, outer: &Live, opts: &Options) -> bool {
+    let seen = |t: &Live| t.raw.iter().enumerate().filter_map(|(i, p)| p.map(|p| (t.start + i, p))).collect::<Vec<_>>();
+    let (si, so) = (seen(inner), seen(outer));
+    let (Some(&(fi, pi)), Some(&(li, qi))) = (si.first(), si.last()) else { return false };
+    if inner.start < outer.start || inner.start + inner.raw.len() > outer.start + outer.raw.len() {
+        return false;
+    }
+    let reach = |a: (usize, [f64; 2]), b: (usize, [f64; 2])| {
+        let d = ((a.1[0] - b.1[0]).powi(2) + (a.1[1] - b.1[1]).powi(2)).sqrt();
+        d <= opts.stitch_reach + opts.stitch_speed * (a.0.abs_diff(b.0) + 1) as f64
+    };
+    let before = so.iter().rev().find(|(f, _)| *f <= fi).copied();
+    let after = so.iter().find(|(f, _)| *f >= li).copied();
+    match (before, after) {
+        (Some(b), Some(a)) => reach(b, (fi, pi)) && reach(a, (li, qi)),
+        (Some(b), None) => reach(b, (fi, pi)),
+        (None, Some(a)) => reach(a, (li, qi)),
+        (None, None) => false,
+    }
 }
 
 /// Joins tracks that are one player: the second starts soon after the first ends, near where it
@@ -270,7 +414,7 @@ fn stitch(mut tracks: Vec<Live>, opts: &Options) -> Vec<Live> {
 
 /// Gaps filled with straight lines, then a weighted straight-line fit over time read at each
 /// frame (no lag at the ends).
-fn smooth_path(raw: &[Option<[f64; 2]>], sigma: f64) -> Vec<[f64; 2]> {
+pub fn smooth_path(raw: &[Option<[f64; 2]>], sigma: f64) -> Vec<[f64; 2]> {
     let n = raw.len();
     let known: Vec<usize> = (0..n).filter(|&i| raw[i].is_some()).collect();
     let mut filled = vec![[0.0; 2]; n];
@@ -374,6 +518,34 @@ mod tests {
         assert_eq!(tracks.len(), 2, "{:?}", tracks.iter().map(|t| (t.start, t.end())).collect::<Vec<_>>());
         let runner = tracks.iter().find(|t| t.team.as_deref() == Some("a")).unwrap();
         assert_eq!((runner.start, runner.end()), (0, n));
+    }
+
+    /// The clip from the bug report: a player found twice while an opponent ran across him got a
+    /// second track, and the two took turns on him.
+    #[test]
+    fn a_player_found_twice_is_still_one_track() {
+        let n = 300;
+        let mut seed = 5;
+        let mut frames = Vec::new();
+        for f in 0..n {
+            let x = -6.0 + 3.0 * f as f64 / 60.0;
+            let ox = -2.0 + 4.0 * f as f64 / 60.0;
+            let mut spots = vec![Spot { pitch: [x + 0.1 * noise(&mut seed), -19.0 + 0.1 * noise(&mut seed)], team: Some("b".into()), score: 0.8 }];
+            // From frame 20 an opponent runs across him; a second, weaker box of him comes and
+            // goes, a little off his feet, and sometimes only that one is found.
+            if (20..200).contains(&f) && f % 3 != 0 {
+                spots.push(Spot { pitch: [x + 0.3, -18.6], team: Some("b".into()), score: 0.5 });
+                if f % 7 == 0 {
+                    spots.remove(0);
+                }
+            }
+            spots.push(Spot { pitch: [ox, -20.5], team: Some("a".into()), score: 0.8 });
+            frames.push(spots);
+        }
+        let b = |opts| track(&frames, opts).iter().filter(|t| t.team.as_deref() == Some("b")).map(|t| (t.start, t.end())).collect::<Vec<_>>();
+        let before = b(Options { duplicate: 0.0, twin_frames: usize::MAX, ..Options::default() });
+        assert!(before.len() > 1, "without the guards he gets a twin track: {before:?}");
+        assert_eq!(b(Options::default()), vec![(0, n)], "one track for him, the whole time");
     }
 
     #[test]

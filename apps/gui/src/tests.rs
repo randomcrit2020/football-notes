@@ -1629,6 +1629,12 @@ fn readme_screenshots() {
 /// A 2-second test video (50 frames at 25 fps) and a clip of it: a fixed camera and two players
 /// running across, the first one seen as detection `t1`. `None` without ffmpeg.
 fn clip_fixture(dir: &Path) -> Option<(PathBuf, PathBuf)> {
+    clip_fixture_lost(dir, false)
+}
+
+/// The clip fixture; with `lost`, the tracking lost the player at frames 25–26 and followed them
+/// on as track 3.
+fn clip_fixture_lost(dir: &Path, lost: bool) -> Option<(PathBuf, PathBuf)> {
     let video = dir.join("match.mp4");
     let made = std::process::Command::new("ffmpeg")
         .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=25:duration=2", "-pix_fmt", "yuv420p"])
@@ -1644,7 +1650,11 @@ fn clip_fixture(dir: &Path) -> Option<(PathBuf, PathBuf)> {
         .map(|f| {
             let p = [-10.0 + 0.2 * f as f64, 0.0];
             let q = cam.project(&Point3::new(p[0], p[1], 0.0)).unwrap();
-            vec![serde_json::from_value(json!({"id": "t1", "class": "person", "bbox": [q.x - 8.0, q.y - 40.0, q.x + 8.0, q.y], "foot": [q.x, q.y], "pitch": p, "team": "a"})).unwrap()]
+            let id = if lost && f >= 25 { "t3" } else { "t1" };
+            if lost && (25..27).contains(&f) {
+                return Vec::new();
+            }
+            vec![serde_json::from_value(json!({"id": id, "class": "person", "bbox": [q.x - 8.0, q.y - 40.0, q.x + 8.0, q.y], "foot": [q.x, q.y], "pitch": p, "team": "a"})).unwrap()]
         })
         .collect();
     let data = football_notes_api::clip::ClipData {
@@ -1657,10 +1667,18 @@ fn clip_fixture(dir: &Path) -> Option<(PathBuf, PathBuf)> {
         cameras: vec![Some(cam); n],
         detections,
         teams: serde_json::from_value(json!([{"id": "a", "name": "Arsenal", "kit": ["#EF0107"]}])).unwrap(),
-        tracks: vec![
-            football_notes_api::clip::ClipTrack { id: 1, team: Some("a".into()), start: 0, path: run(0.0) },
-            football_notes_api::clip::ClipTrack { id: 2, team: Some("a".into()), start: 0, path: run(6.0) },
-        ],
+        tracks: if lost {
+            vec![
+                football_notes_api::clip::ClipTrack { id: 1, team: Some("a".into()), start: 0, path: run(0.0)[..25].to_vec() },
+                football_notes_api::clip::ClipTrack { id: 2, team: Some("a".into()), start: 0, path: run(6.0) },
+                football_notes_api::clip::ClipTrack { id: 3, team: Some("a".into()), start: 27, path: run(0.0)[27..].to_vec() },
+            ]
+        } else {
+            vec![
+                football_notes_api::clip::ClipTrack { id: 1, team: Some("a".into()), start: 0, path: run(0.0) },
+                football_notes_api::clip::ClipTrack { id: 2, team: Some("a".into()), start: 0, path: run(6.0) },
+            ]
+        },
     };
     let path = dir.join("match-0-49.clip.json");
     data.save(&path).unwrap();
@@ -1870,4 +1888,60 @@ fn real_clip() {
     let Shape::Zone(z) = &a(&rt, &fixed).shape else { panic!() };
     assert_eq!(z.points, grass.to_vec(), "the grass zone keeps its place on the pitch");
     shot(&mut rt, "real-clip");
+}
+#[test]
+fn a_player_the_tracking_lost_is_joined_back_by_hand() {
+    let dir = tmp("clip-fix");
+    let Some((_, data)) = clip_fixture_lost(&dir, true) else {
+        eprintln!("skipped: no ffmpeg");
+        return;
+    };
+    let mut rt = runtime(&dir);
+    rt.update(|g, _| crate::files::open(g, &data));
+    settle(&mut rt);
+    // A ring on the player and their route, from the first frame.
+    rt.update(|g, _| g.exec("add_annotation", json!({"annotation": {"type": "ellipse", "center": [-10.0, 0.0]}}), None));
+    settle(&mut rt);
+    let ring = rt.state.doc.annotations[0].id.clone();
+    rt.update(|g, _| g.select(Some(ring.clone())));
+    settle(&mut rt);
+    rt.click("follow-route");
+    settle(&mut rt);
+    let trail = rt.state.selected.clone().unwrap();
+    // Lost at frame 25: at frame 40 the ring is left behind where they were last followed.
+    rt.update(|g, _| crate::clip_view::goto(g, 40));
+    settle(&mut rt);
+    assert!((ring_centre(&rt.state, &ring)[0] - (-10.0 + 0.2 * 24.0)).abs() < 0.2, "{:?}", ring_centre(&rt.state, &ring));
+
+    // Pick the player (now track 3): the Tracking section offers track 1, which ended just before.
+    rt.update(|g, _| {
+        g.select(None);
+        g.selected_player = Some("t3".into());
+        // What the app's poll does after a click.
+        crate::clip_view::tick(g);
+    });
+    settle(&mut rt);
+    assert!(rt.find("track-span").is_some(), "the Tracking section");
+    assert!(rt.find("track-join-0").is_some());
+    let offered = rt.state.clip_candidates.as_ref().and_then(|c| c.value.clone()).unwrap();
+    assert_eq!(offered["join"][0]["track"], 1, "{offered}");
+    shot(&mut rt, "clip-fix");
+    rt.click("track-join-0");
+    settle(&mut rt);
+    assert_eq!(rt.state.doc.clip.as_ref().unwrap().fixes.len(), 1);
+    assert_eq!(rt.state.selected_player.as_deref(), Some("t1"), "still selected, under the id they keep");
+    // The ring is on them again, and the route goes all the way.
+    let c = ring_centre(&rt.state, &ring);
+    assert!((c[0] - (-10.0 + 0.2 * 40.0)).abs() < 0.2 && c[1].abs() < 0.2, "{c:?}");
+    let Shape::Trail(t) = &rt.state.doc.annotation(&trail).unwrap().shape else { panic!() };
+    let last = *t.points.last().unwrap();
+    assert!((last[0] - (-10.0 + 0.2 * 40.0)).abs() < 0.2, "the route reaches them: {last:?}");
+    // The clip section lists the fix; Ctrl+Z takes it back.
+    rt.update(|g, _| g.selected_player = None);
+    settle(&mut rt);
+    assert!(rt.find("fix-0").is_some());
+    key(&mut rt, Key::Command('z'), true);
+    settle(&mut rt);
+    assert!(rt.state.doc.clip.as_ref().unwrap().fixes.is_empty());
+    assert!((ring_centre(&rt.state, &ring)[0] - (-10.0 + 0.2 * 24.0)).abs() < 0.2);
 }

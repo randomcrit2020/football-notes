@@ -28,7 +28,8 @@ drawings; all rights stay with their owners.</sub>
 - **Works from video:** scrub a full match frame by frame and take moments straight into a
   gallery, or make a clip of a camera shot: every drawing stays on the grass as the camera moves, and
   rings, arrows, links and zone corners put on players follow them as it plays (each point set
-  to follow a player or stay on the pitch),
+  to follow a player or stay on the pitch), and where the tracking lost or swapped a
+  player, a click on them fixes it and every route is redrawn,
   their route is painted on the grass behind them, and the clip exports as an MP4.
 - **Has an API:** every command is available over MCP and HTTP, so an agent can draw in the
   window while you watch.

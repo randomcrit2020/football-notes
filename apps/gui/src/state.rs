@@ -354,6 +354,8 @@ pub struct Gui {
     pub clip_pick: Option<crate::clip_view::Pick>,
     /// Making or exporting a clip, in the background.
     pub clip_job: Option<crate::clip_view::Job>,
+    /// In a clip: how the selected player's tracking could be fixed (track_candidates).
+    pub clip_candidates: Option<crate::clip_view::Candidates>,
 }
 
 impl Gui {
@@ -416,6 +418,7 @@ impl Gui {
             clip_want: None,
             clip_pick: None,
             clip_job: None,
+            clip_candidates: None,
         };
         g.worker.submit(Job::Refresh);
         g.drain();
@@ -432,6 +435,14 @@ impl Gui {
     }
 
     /// Like `exec`, without a busy marker or status line (small edits).
+    /// [`exec_quiet`](Gui::exec_quiet), with something to do with the result.
+    pub fn exec_quiet_then(&mut self, name: &str, args: Value, after: After) {
+        self.worker.submit(Job::Call { name: name.into(), args, after: Some(after), quiet: true });
+        if !self.worker.threaded() {
+            self.drain();
+        }
+    }
+
     pub fn exec_quiet(&mut self, name: &str, args: Value) {
         self.worker.submit(Job::Call { name: name.into(), args, after: None, quiet: true });
         if !self.worker.threaded() {

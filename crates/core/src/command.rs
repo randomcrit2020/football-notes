@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::annotation::Annotation;
-use crate::document::{Calibration, Document, Media, PitchSize};
+use crate::document::{Calibration, Document, Media, PitchSize, TrackFix};
 use crate::players::{Detection, Occlusion, Role, Team};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -26,6 +26,11 @@ pub enum Command {
     /// others' points, each attached by its nearest end (a shared end, such as the same player,
     /// appears once). The others are deleted. Returns the joined link's id.
     JoinLinks { ids: Vec<String> },
+    /// In a clip: corrects who is who where the tracking got it wrong (one undo step). A join
+    /// also moves the drawings that followed the joined track onto the one it joins.
+    FixTrack { fix: TrackFix },
+    /// In a clip: takes back correction `index` (0 is the first made).
+    RemoveTrackFix { index: usize },
     /// Moves a drawing in the painting order (0 is painted first) within its layer list.
     ReorderAnnotation { id: String, index: usize },
     /// Deletes every drawing.
@@ -329,6 +334,36 @@ impl Session {
                     self.index_of(id)?;
                 }
                 self.doc.annotations.retain(|a| !ids.contains(&a.id));
+                Ok(Response::Ok)
+            }
+            Command::FixTrack { fix } => {
+                let Some(clip) = self.doc.clip.as_mut() else { return Err(CommandError::Invalid("fix_track is for clips".into())) };
+                let bad = match &fix {
+                    TrackFix::Join { track, into } => track == into,
+                    TrackFix::Swap { a, b, .. } => a == b,
+                    TrackFix::Split { track, new, .. } => track == new,
+                };
+                if bad {
+                    return Err(CommandError::Invalid("a fix needs two different tracks".into()));
+                }
+                clip.fixes.push(fix.clone());
+                if let TrackFix::Join { track, into } = fix {
+                    for a in &mut self.doc.annotations {
+                        for s in a.follow.iter_mut().chain(a.follow_points.iter_mut().flatten()) {
+                            if s.track == track {
+                                s.track = into;
+                            }
+                        }
+                    }
+                }
+                Ok(Response::Ok)
+            }
+            Command::RemoveTrackFix { index } => {
+                let Some(clip) = self.doc.clip.as_mut() else { return Err(CommandError::Invalid("remove_track_fix is for clips".into())) };
+                if index >= clip.fixes.len() {
+                    return Err(CommandError::Invalid(format!("the clip has {} fixes", clip.fixes.len())));
+                }
+                clip.fixes.remove(index);
                 Ok(Response::Ok)
             }
             Command::JoinLinks { ids } => {

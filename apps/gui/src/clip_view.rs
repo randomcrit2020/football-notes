@@ -138,6 +138,7 @@ pub fn toggle_play(g: &mut Gui) {
 /// While playing: asks for the frame due now (frames that take longer to draw are skipped, so the
 /// clip keeps its pace). True when something on screen changed.
 pub fn tick(g: &mut Gui) -> bool {
+    want_candidates(g);
     let Some(p) = &g.clip_play else { return false };
     let Some(c) = &g.doc.clip else {
         g.clip_play = None;
@@ -600,6 +601,153 @@ pub fn trail_controls(g: &Gui, x: &Trail, k: &Kit) -> Vec<El> {
             } else {
                 Button::new("Stop here").on_press(move |g: &mut Gui| g.patch_selected(json!({"until": f}), true)).help("The route stops growing at the frame shown").build(k).key("trail-until")
             }),
+    );
+    out
+}
+
+/// How the selected player's tracking could be fixed, for which player, frame and fixes.
+pub struct Candidates {
+    pub key: (String, usize, String),
+    pub value: Option<Value>,
+}
+
+/// Asks the app what the selected player's tracking could be fixed with, when that changes.
+fn want_candidates(g: &mut Gui) {
+    let Some(c) = &g.doc.clip else { return };
+    let Some(id) = g.selected_player.clone() else { return };
+    let Some(track) = clip::track_number(&id) else { return };
+    if g.clip_play.is_some() || g.doc.detection(&id).is_none() {
+        return;
+    }
+    let key = (id, c.frame, format!("{:?}", c.fixes));
+    if g.clip_candidates.as_ref().is_some_and(|x| x.key == key) {
+        return;
+    }
+    g.clip_candidates = Some(Candidates { key: key.clone(), value: None });
+    g.exec_quiet_then(
+        "track_candidates",
+        json!({"track": track}),
+        Box::new(move |g: &mut Gui, v: &Value| {
+            if let Some(x) = g.clip_candidates.as_mut().filter(|x| x.key == key) {
+                x.value = Some(v.clone());
+            }
+        }),
+    );
+}
+
+/// Makes a fix to the tracking; afterwards the player stays selected under the id they keep.
+fn fix(g: &mut Gui, fix: Value, keep: u32) {
+    g.exec(
+        "fix_track",
+        json!({"fix": fix}),
+        Some(Box::new(move |g: &mut Gui, _: &Value| {
+            g.selected_player = Some(format!("t{keep}"));
+        })),
+    );
+}
+
+/// In a clip, for the selected player: how long they are followed, and the fixes for where the
+/// tracking lost them or swapped them with someone.
+pub fn track_section(g: &Gui, d: &football_notes_core::players::Detection, k: &Kit) -> Option<El> {
+    let c = g.doc.clip.as_ref()?;
+    let track = clip::track_number(&d.id)?;
+    let f = c.frame;
+    let secs = |i: u64| format!("{:.1} s", i as f64 / c.fps);
+    let mut body = Vec::new();
+    let v = g.clip_candidates.as_ref().and_then(|x| x.value.as_ref()).filter(|v| v["track"] == track && v["frame"] == f);
+    let Some(v) = v else {
+        body.push(small("Looking at the tracking…"));
+        return Some(section("s-track", "Tracking", body));
+    };
+    let (start, end) = (v["frames"][0].as_u64().unwrap_or(0), v["frames"][1].as_u64().unwrap_or(0));
+    let whole = start == 0 && end + 1 >= c.len() as u64;
+    body.push(small(format!("Followed as track {track} from {} to {} of the clip{}.", secs(start), secs(end + 1), if whole { ", all of it" } else { "" })).wrap().key("track-span"));
+    if !whole {
+        body.push(small("Where the tracking lost them, another track may be them: pick it to join the two.").wrap());
+    }
+    let join = v["join"].as_array().cloned().unwrap_or_default();
+    if !join.is_empty() {
+        body.push(small("Same player as").key("track-join-title"));
+        for (i, o) in join.iter().enumerate() {
+            let other = o["track"].as_u64().unwrap_or(0) as u32;
+            let before = o["when"] == "before";
+            let text = format!(
+                "Track {other}, {} {} ({} m)",
+                if before { "ends" } else { "starts" },
+                match o["gap_seconds"].as_f64().unwrap_or(0.0) {
+                    s if s < 0.05 => "as this starts".to_string(),
+                    s if before => format!("{s:.1} s before"),
+                    s => format!("{s:.1} s after"),
+                },
+                o["distance"].as_f64().map_or("?".into(), |x| format!("{x:.1}"))
+            );
+            // The one that starts first keeps its id.
+            let (from, into) = if before { (track, other) } else { (other, track) };
+            body.push(
+                Button::new(text)
+                    .on_press(move |g: &mut Gui| fix(g, json!({"kind": "join", "track": from, "into": into}), into))
+                    .help("They are one player: their routes become one and drawings on either follow both")
+                    .build(k)
+                    .key(format!("track-join-{i}")),
+            );
+        }
+    }
+    let swap = v["swap"].as_array().cloned().unwrap_or_default();
+    if !swap.is_empty() {
+        body.push(small("Swapped with, from this frame").key("track-swap-title"));
+        for (i, o) in swap.iter().enumerate() {
+            let other = o["track"].as_u64().unwrap_or(0) as u32;
+            let text = format!("Track {other} ({} m away)", o["distance"].as_f64().map_or("?".into(), |x| format!("{x:.1}")));
+            body.push(
+                Button::new(text)
+                    .on_press(move |g: &mut Gui| fix(g, json!({"kind": "swap", "a": track, "b": other, "from": f}), other))
+                    .help("From this frame on the tracking had them the wrong way round: they are exchanged")
+                    .build(k)
+                    .key(format!("track-swap-{i}")),
+            );
+        }
+    }
+    body.push(
+        Button::new("Someone else from this frame on")
+            .on_press(move |g: &mut Gui| fix(g, json!({"kind": "split", "track": track, "from": f}), track))
+            .help("The tracking jumped to another person here: the rest becomes a track of its own")
+            .build(k)
+            .key("track-split"),
+    );
+    body.push(small("Routes and drawings that follow them are redrawn after a fix; Ctrl+Z takes it back.").wrap());
+    Some(section("s-track", "Tracking", body))
+}
+
+/// What a hand fix did, in words.
+pub fn describe_fix(f: &football_notes_core::document::TrackFix, fps: f64) -> String {
+    use football_notes_core::document::TrackFix;
+    match f {
+        TrackFix::Join { track, into } => format!("Track {track} is track {into}"),
+        TrackFix::Swap { a, b, from } => format!("Tracks {a} and {b} swapped at {:.1} s", *from as f64 / fps),
+        TrackFix::Split { track, from, new } => format!("Track {track} is someone else from {:.1} s (track {new})", *from as f64 / fps),
+    }
+}
+
+/// The clip's hand fixes, each with a button to take it back, and tracking again from scratch.
+pub fn fixes_list(g: &Gui, k: &Kit) -> Vec<El> {
+    let Some(c) = &g.doc.clip else { return Vec::new() };
+    let mut out = Vec::new();
+    for (i, f) in c.fixes.iter().enumerate() {
+        out.push(
+            row()
+                .key(format!("fix-{i}"))
+                .gap(6.0)
+                .center_y()
+                .child(small(describe_fix(f, c.fps)).grow(1.0).wrap())
+                .child(Button::new("Take back").on_press(move |g: &mut Gui| g.exec("remove_track_fix", json!({"index": i}), None)).build(k).key(format!("fix-remove-{i}"))),
+        );
+    }
+    out.push(
+        Button::new("Track the players again")
+            .on_press(|g: &mut Gui| g.exec("retrack_clip", json!({}), None))
+            .help("Follows the players again with the latest tracking (a second or two; the models are not run again). Drawings keep their players; hand fixes are cleared.")
+            .build(k)
+            .key("clip-retrack"),
     );
     out
 }

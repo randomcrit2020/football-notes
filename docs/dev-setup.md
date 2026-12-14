@@ -317,7 +317,18 @@ watch; its changes show up straight away. `--models` and `--device` work as in t
   old end, an arrowhead at the player, start and stop frames), and where the tracking swapped
   two players, dragging the drawing onto the right one (or "Follow the player here from now
   on") makes it follow them from that frame on; their trail changes with it. "Export video…"
-  writes `<project>.mp4` with every drawing, frame by frame. Moving through the clip is not an
+  writes `<project>.mp4` with every drawing, frame by frame.
+- **Fixing the tracking:** if a player's id changes (the tracking lost them behind someone and
+  started again) or two players swap ids, click the player (I shows every id). Their Tracking
+  section says how long they are followed and offers the fixes: "Same player as" lists the
+  tracks of their team that end just before they start, or start just after they end, nearest
+  first; "Swapped with, from this frame" lists the players near them now; "Someone else from
+  this frame on" splits the track where it jumped to another person. After a fix the tracks
+  are rebuilt from where the people were found in each frame, so routes, rings, labels and
+  every following point take the corrected way; drawings that followed a joined track follow
+  the one it joined. Fixes are saved in the project and listed in the Clip section, each with
+  Take back (Ctrl+Z works too). "Track the players again" re-runs the tracking on a clip made
+  with an older version (a second or two; drawings keep their players, fixes are cleared). Moving through the clip is not an
   unsaved change, and undo keeps the frame shown.
 
 How a clip is made (`api::clip`): the pitch model and the players model look at every frame
@@ -331,7 +342,13 @@ them, and frame-to-frame jitter at the picture centre drops from 8.4 px (each fr
 0.03 px. Then `vision::track` follows the players on the pitch in metres: constant-velocity
 prediction, a gate that grows while someone is hidden, a wider same-team second chance (feet
 jump when two players overlap), and broken tracks joined afterwards when one ends near where
-another starts. On the test shot: 26 tracks, 14 through the whole shot. The result is the clip's
+another starts. One player must never hold two tracks: when someone runs across a player the
+detector can find them twice, so a second box of the same team within 0.6 m is left out, a
+box right next to a player already followed doesn't start a new track, and two tracks of a team
+that stay together, or take turns being seen, are joined (twice: before and after the broken
+tracks are joined). Two people seen side by side are never joined. On the Arsenal v Real Madrid
+clip at 12:41 (an Arsenal player crossing a Madrid player) this turned two alternating ids into
+one, and 58 tracks into 42. On the test shot: 26 tracks, 14 through the whole shot. The result is the clip's
 data file (`<video>-<from>-<to>.clip.json`, next to the video): every frame's camera and people
 (a followed player is detection `t<track>` in every frame) and the tracks. The project keeps the
 frame shown; drawings that follow someone carry `follow` (track spans, so a fix from one frame on
@@ -339,7 +356,9 @@ is a new span), and drawings with several points carry `follow_points` (spans fo
 in the order of `Annotation::pins`); they are moved with the players as the frame changes.
 
 API: `find_shot`, `make_clip` (slow: runs the models), `open_clip`, `clip_frame`, `clip_info`,
-`follow_player` (`point: i` for one point, with `stop` to leave it on the pitch), `export_clip`; a route is `add_annotation` with `{"type": "trail", "follow":
+`follow_player` (`point: i` for one point, with `stop` to leave it on the pitch), `export_clip`,
+`track_candidates`, `fix_track` (`{"kind": "join", "track", "into"}`, `{"kind": "swap", "a",
+"b", "from"}`, `{"kind": "split", "track", "from"}`), `remove_track_fix`, `retrack_clip`; a route is `add_annotation` with `{"type": "trail", "follow":
 [{"from": 0, "track": 7}], "from": <frame>}`. From the command line,
 
 ```powershell

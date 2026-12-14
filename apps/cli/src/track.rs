@@ -128,7 +128,7 @@ fn follow_project(a: &Args, data: &ClipData, data_path: &Path, t: &ClipTrack, la
     let mut doc = Document {
         media: Some(Media { path: data.video.clone(), kind: MediaKind::Video, frame_time: None, source: None }),
         teams: data.teams.clone(),
-        clip: Some(Clip { data: data_path.file_name().expect("a file name").to_string_lossy().into_owned(), from: data.from, to: data.to, fps: data.fps, frame: 0 }),
+        clip: Some(Clip { data: data_path.file_name().expect("a file name").to_string_lossy().into_owned(), from: data.from, to: data.to, fps: data.fps, frame: 0, fixes: Vec::new() }),
         ..Document::default()
     };
     let start = t.held(0);

@@ -168,6 +168,23 @@ pub struct Clip {
     /// The frame shown, counted from `from`.
     #[serde(default)]
     pub frame: usize,
+    /// Corrections to the players followed, in order (see [`TrackFix`]); the clip's tracks are
+    /// rebuilt with them from the people found in each frame.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixes: Vec<TrackFix>,
+}
+
+/// A correction to who is who in a clip, where the tracking got it wrong.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TrackFix {
+    /// Track `track` is the player of track `into` (the tracking lost them and started again):
+    /// its frames become `into`'s, and drawings that followed it follow `into`.
+    Join { track: u32, into: u32 },
+    /// From clip frame `from` on, tracks `a` and `b` swapped players: they are exchanged there.
+    Swap { a: u32, b: u32, from: usize },
+    /// From clip frame `from` on, track `track` is someone else: that part becomes track `new`.
+    Split { track: u32, from: usize, new: u32 },
 }
 
 impl Clip {
