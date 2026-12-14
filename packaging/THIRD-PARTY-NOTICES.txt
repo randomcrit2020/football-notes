@@ -1,0 +1,48 @@
+Third-party software and models in football-notes {version}
+=======================================================
+
+football-notes itself is under the GNU AGPL v3 or later (LICENSE.txt). Its
+source code, for this exact version, is at
+https://github.com/randomcrit2020/football-notes/tree/v{version}
+
+AI models (downloaded into models\ the first time the app opens)
+----------------------------------------------------------------
+From https://github.com/randomcrit2020/football-notes/releases/tag/{models}
+
+PnLCalib (models\pnlcalib)
+  Pitch calibration. Weights by Marc Gutierrez-Perez and Antonio Agudo,
+  "PnLCalib: Sports Field Registration via Points and Lines Optimization",
+  arXiv:2404.08401. https://github.com/mguti97/PnLCalib
+  Licence: CC BY 4.0, https://creativecommons.org/licenses/by/4.0/
+  Converted to ONNX for football-notes; no other changes.
+
+Ultralytics YOLO26 (models\yolo26)
+  Player and ball detection. https://github.com/ultralytics/ultralytics
+  Licence: AGPL-3.0, https://www.gnu.org/licenses/agpl-3.0.html
+  Converted to ONNX for football-notes.
+
+SAM 2.1, Segment Anything Model 2 (models\sam2)
+  Player outlines. Meta AI, https://github.com/facebookresearch/sam2
+  Licence: Apache-2.0, https://www.apache.org/licenses/LICENSE-2.0
+  Converted to ONNX (encoder and decoder) for football-notes.
+
+tools/export in the source code says how each was made.
+
+Runtime libraries
+-----------------
+ONNX Runtime (built into the .exe files)
+  Copyright (c) Microsoft Corporation. Licence: MIT.
+  https://github.com/microsoft/onnxruntime
+
+DirectML (DirectML.dll)
+  Copyright (c) Microsoft Corporation. Redistributed unmodified under the
+  Microsoft DirectML licence. https://github.com/microsoft/DirectML
+  https://www.nuget.org/packages/Microsoft.AI.DirectML
+
+Rune GUI toolkit (built into football-notes-gui.exe)
+  https://github.com/anomalyco/rune
+
+Rust libraries (built into the .exe files)
+------------------------------------------
+Name, version and licence of each. Their licence texts are in their source
+packages on https://crates.io (and the Rune repository above).

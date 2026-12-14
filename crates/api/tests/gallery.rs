@@ -186,3 +186,31 @@ fn frames_from_a_video() {
     // Closing a gallery with unsaved entries needs consent.
     assert_eq!(app.call("new_gallery", json!({"path": s(&dir.join("other"))}), false).unwrap_err().kind, ErrorKind::Conflict);
 }
+
+/// A gallery open with a picture that isn't one of its entries, changed and not saved: exporting
+/// the gallery works, and the picture comes back as it was, changes and undo included.
+#[test]
+fn exporting_a_gallery_keeps_an_unsaved_picture_that_is_not_in_it() {
+    let dir = root("outside");
+    let a = common::project(&dir.join("src").join("a"));
+    let b = common::project(&dir.join("src").join("b"));
+    let outside = common::project(&dir.join("src").join("outside"));
+    let mut app = new_app(&dir, 0);
+    call(&mut app, "new_gallery", json!({"path": s(&dir.join("gal")), "title": "Two"}));
+    call(&mut app, "add_entry", json!({"project": s(&a)}));
+    call(&mut app, "add_entry", json!({"project": s(&b)}));
+    call(&mut app, "save_gallery", json!({}));
+    call(&mut app, "open_project", json!({"path": s(&outside), "discard_changes": true}));
+    call(&mut app, "add_annotation", json!({"annotation": {"type": "ellipse", "center": [-30.0, 2.0]}}));
+    assert!(app.unsaved());
+    let before = app.doc().clone();
+
+    let v = call(&mut app, "export_gallery", json!({}));
+    assert_eq!(v["files"].as_array().map(Vec::len), Some(2), "{v}");
+    assert_eq!(app.doc(), &before, "the picture is back, unsaved change and all");
+    assert!(app.unsaved());
+    let info = call(&mut app, "project_info", json!({}));
+    assert!(info["project"].as_str().unwrap().contains("outside"), "{info}");
+    call(&mut app, "undo", json!({}));
+    assert!(app.doc().annotations.len() < before.annotations.len(), "its undo history too");
+}

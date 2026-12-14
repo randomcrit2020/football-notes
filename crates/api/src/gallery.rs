@@ -334,20 +334,31 @@ impl App {
         Ok(())
     }
 
-    /// Runs `f` with each entry in turn as the current project, then returns to the entry that
-    /// was open before (or leaves the last one open when none was).
+    /// Runs `f` with each entry in turn as the current project, then returns to what was open
+    /// before: the entry, or a picture that isn't one of them, which is set aside as it is (its
+    /// unsaved changes and undo history too) and comes back afterwards.
     pub(crate) fn for_entries<T>(&mut self, ids: &[String], mut f: impl FnMut(&mut App, &str) -> T) -> Result<Vec<(String, T)>, ApiError> {
         let back = self.project.clone().filter(|_| self.current_entry().is_some());
+        let outside = (self.current_entry().is_none() && (self.project.is_some() || self.unsaved()))
+            .then(|| (self.project.take(), std::mem::take(&mut self.session), self.saved.replace(Document::default())));
         let mut out = Vec::new();
-        for id in ids {
-            let path = self.gal()?.entry_path(id)?;
-            self.switch_to(&path, false)?;
-            out.push((id.clone(), f(self, id)));
-        }
-        if let Some(p) = back {
+        let mut run = |app: &mut App| -> Result<(), ApiError> {
+            for id in ids {
+                let path = app.gal()?.entry_path(id)?;
+                app.switch_to(&path, false)?;
+                out.push((id.clone(), f(app, id)));
+            }
+            Ok(())
+        };
+        let ran = run(self);
+        if let Some((project, session, saved)) = outside {
+            // Park the last entry, then put the picture back.
+            self.leave_current(false)?;
+            (self.project, self.session, self.saved) = (project, session, saved);
+        } else if let Some(p) = back {
             self.switch_to(&p, false)?;
         }
-        Ok(out)
+        ran.map(|_| out)
     }
 
     fn gallery_unsaved(&self) -> bool {

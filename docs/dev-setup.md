@@ -421,3 +421,13 @@ cargo test --workspace
 Debug builds keep line numbers for our crates and no debug info for dependencies
 (`[profile.dev]` in `Cargo.toml`); a full test build is about 4 GB. Cargo never deletes old
 builds, so `target\debug` grows over time: `cargo clean --profile dev` clears it.
+
+## Making a release
+
+Only for a release you decide to make. `./scripts/package-release.ps1` builds the workspace and
+writes `target\package\football-notes-<version>-windows-x64.zip`: both programs, `DirectML.dll`,
+the licence, `packaging\README.txt` and `packaging\THIRD-PARTY-NOTICES.txt` (with every Rust
+library and its licence added), and no models. Tag the commit `v<version>`, push the tag, and
+attach the zip to a GitHub release (`gh release create`). The models stay in their own
+`models-N` release (above); a release only needs a new one when the models change. Delete
+`target\package` afterwards.

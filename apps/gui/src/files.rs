@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rune::{FileDialogOptions, Tx};
+use rune::{FileDialogOptions, PopupItem, PopupMenu, Tx};
 use serde_json::{Value, json};
 
 use crate::state::{Gui, Mode, Video};
@@ -107,13 +107,28 @@ pub fn save(g: &mut Gui) {
     }
 }
 
-/// Exports the gallery (numbered images and the article), or the frame as a PNG, or as a web
-/// page (one `.html` file with the layers, live text and fonts inside).
+/// Exports the frame as a PNG or a web page (one `.html` file with the layers, live text and
+/// fonts inside). With a gallery open it asks first: this picture, or the whole gallery
+/// (numbered images and the article). Neither needs saving first: what is on screen is exported.
 pub fn export(g: &mut Gui, tx: &mut Tx) {
     if g.gallery.is_some() {
-        g.exec("export_gallery", json!({}), None);
+        if !g.has_picture() {
+            g.exec("export_gallery", json!({}), None);
+            return;
+        }
+        let menu = PopupMenu::new().item(PopupItem::new("picture", "This picture (PNG or web page)…")).item(PopupItem::new("gallery", "The whole gallery (images and article)"));
+        tx.popup_menu(menu, "export", |g: &mut Gui, picked, tx| match picked {
+            Some("picture") => export_picture(g, tx),
+            Some("gallery") => g.exec("export_gallery", json!({}), None),
+            _ => {}
+        });
         return;
     }
+    export_picture(g, tx);
+}
+
+/// The open picture as a PNG or a web page.
+fn export_picture(g: &mut Gui, tx: &mut Tx) {
     let name = g
         .info
         .get("project")
