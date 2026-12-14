@@ -1995,3 +1995,75 @@ fn without_the_models_the_app_offers_to_download_them() {
     assert!(rt.find("models-dialog").is_none(), "no dialog once they are there");
     assert!(rt.state.models.missing.is_empty());
 }
+
+/// Types `text` into the number field `key` and presses Enter.
+fn type_number(rt: &mut Runtime<Gui>, key_name: &str, text: &str) {
+    rt.click(&format!("{key_name}-number"));
+    settle(rt);
+    key(rt, Key::Command('a'), true);
+    for c in text.chars() {
+        key(rt, Key::Text(c.to_string()), false);
+    }
+    key(rt, Key::Enter, false);
+}
+
+fn selected_width(rt: &Runtime<Gui>) -> f64 {
+    rt.state.selected_annotation().expect("a drawing selected").style.width
+}
+
+/// Exact numbers typed beside the sliders; new drawings start with the last style of their
+/// kind; Copy style / Paste style carries a look to other drawings.
+#[test]
+fn exact_numbers_remembered_styles_and_copied_styles() {
+    let dir = tmp("styles");
+    let p = project(&dir, "frame");
+    let mut rt = runtime(&dir);
+    rt.update(|g, _| crate::files::open(g, &p));
+    settle(&mut rt);
+    let ring = |rt: &mut Runtime<Gui>, x: f64| {
+        rt.update(|g, _| g.exec("add_annotation", json!({"annotation": {"type": "ellipse", "center": [x, 2.0], "space": "pitch"}}), Some(Box::new(crate::state::select_new))));
+        settle(rt);
+    };
+    ring(&mut rt, -30.0);
+    let first = rt.state.selected.clone().unwrap();
+    assert!(rt.find("width-number").is_some() && rt.find("opacity-number").is_some() && rt.find("radius-number").is_some());
+
+    // Typed numbers, past the slider's ends too.
+    type_number(&mut rt, "width", "0.27");
+    assert!((selected_width(&rt) - 0.27).abs() < 1e-9, "width {}", selected_width(&rt));
+    type_number(&mut rt, "radius", "9.5");
+    assert!(matches!(&rt.state.selected_annotation().unwrap().shape, Shape::Ellipse(e) if (e.radius - 9.5).abs() < 1e-9), "radius past the slider's 6 m");
+    type_number(&mut rt, "opacity", "65");
+    assert!((rt.state.selected_annotation().unwrap().style.opacity - 0.65).abs() < 1e-9);
+    shot(&mut rt, "styles-numbers");
+    // Each typed value is in the project (one undo step each).
+    let saved = rt.state.app.lock().unwrap().doc().annotation(&first).unwrap().style.clone();
+    assert!((saved.width - 0.27).abs() < 1e-9 && (saved.opacity - 0.65).abs() < 1e-9, "{saved:?}");
+
+    // The next ring starts with that look.
+    ring(&mut rt, -20.0);
+    assert!((selected_width(&rt) - 0.27).abs() < 1e-9, "a new ring takes the last width: {}", selected_width(&rt));
+    assert!((rt.state.selected_annotation().unwrap().style.opacity - 0.65).abs() < 1e-9);
+    // Other kinds keep theirs.
+    rt.update(|g, _| g.exec("add_annotation", json!({"annotation": {"type": "arrow", "start": [-30.0, 2.0], "end": [-20.0, 8.0], "space": "pitch"}}), Some(Box::new(crate::state::select_new))));
+    settle(&mut rt);
+    let arrow = rt.state.selected.clone().unwrap();
+    assert!((selected_width(&rt) - 0.35).abs() < 1e-9, "arrows keep their own default");
+    rt.update(|g, _| g.patch_selected(json!({"style": {"color": "#FF5A5F", "width": 0.5}}), true));
+    settle(&mut rt);
+
+    // Copy the arrow's style, paste it on the first ring (Ctrl+Shift+C / V).
+    key_with(&mut rt, Key::Command('c'), Mods { cmd: true, ctrl: true, shift: true, ..Mods::default() });
+    assert!(rt.state.copied_style.is_some(), "status: {}", rt.state.status);
+    rt.update(|g, _| g.select(Some(first.clone())));
+    settle(&mut rt);
+    key_with(&mut rt, Key::Command('v'), Mods { cmd: true, ctrl: true, shift: true, ..Mods::default() });
+    let a = rt.state.app.lock().unwrap().doc().annotation(&first).unwrap().clone();
+    assert_eq!(a.style.color.to_hex().to_uppercase(), "#FF5A5F");
+    assert!((a.style.width - 0.5).abs() < 1e-9, "same space: the width comes too");
+    assert_eq!(rt.state.doc.annotation(&arrow).unwrap().style.width, 0.5);
+    // One undo step takes the paste back.
+    key(&mut rt, Key::Command('z'), true);
+    let a = rt.state.app.lock().unwrap().doc().annotation(&first).unwrap().clone();
+    assert!((a.style.width - 0.27).abs() < 1e-9, "undone: {:?}", a.style);
+}

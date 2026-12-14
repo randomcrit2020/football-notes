@@ -570,15 +570,19 @@ pub fn trail_controls(g: &Gui, x: &Trail, k: &Kit) -> Vec<El> {
                 .on_pick(|g: &mut Gui, i: usize, _: &mut Tx| g.patch_selected(json!({"tail": ([0.0, 2.0, 4.0][i])}), true))
                 .build(k),
         ),
-        field(
-            "f-trail-fade",
-            "Fade",
-            Slider::new("trail-fade", x.fade as f32)
-                .range(0.0..=1.0)
-                .step(0.05)
-                .value_text(if x.fade <= 0.0 { "none".into() } else { format!("{:.0}%", x.fade * 100.0) })
-                .on_change(|g: &mut Gui, v: f32, done: bool| g.patch_selected(json!({"fade": (v as f64 * 100.0).round() / 100.0}), done))
-                .build(k),
+        crate::panels::number_row(
+            g,
+            k,
+            crate::panels::Number {
+                key: "trail-fade",
+                name: "Fade",
+                value: (x.fade * 100.0).round(),
+                slider: (0.0, 100.0, 5.0),
+                limits: (0.0, 100.0),
+                decimals: 0,
+                unit: " %",
+                set: |g, v, done| g.patch_selected(json!({"fade": (v / 100.0 * 100.0).round() / 100.0}), done),
+            },
         ),
         Checkbox::new(x.head)
             .label("Arrowhead at the player")

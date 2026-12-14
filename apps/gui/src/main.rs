@@ -18,6 +18,7 @@ mod models_view;
 mod panels;
 mod scrub;
 mod state;
+mod styles;
 #[cfg(test)]
 mod tests;
 mod theme;
@@ -52,6 +53,7 @@ fn init() -> Gui {
         None => (Arc::new(Mutex::new(App::new(Config { models: PathBuf::from("models"), providers: runtime::default_providers(), preview_width: 0 }))), None),
     };
     let mut g = Gui::new(app, true);
+    g.remembered = styles::Remembered::load();
     models_view::on_start(&mut g);
     if let Some(p) = open {
         files::open(&mut g, &p);
@@ -127,6 +129,8 @@ fn on_key(g: &mut Gui, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Command('s') => files::save(g),
         Key::Command('o') => files::open_dialog(tx),
         Key::Command('e') => files::export(g, tx),
+        Key::Command('c') if ev.mods.shift && g.mode == Mode::Editor && g.selected_annotation().is_some() => styles::copy(g),
+        Key::Command('v') if ev.mods.shift && g.mode == Mode::Editor && g.copied_style.is_some() => styles::paste(g),
         Key::Command('c') if g.mode == Mode::Editor && !g.multi.is_empty() => context_menu::many_action(g, "copy"),
         Key::Command('d') if g.mode == Mode::Editor && !g.multi.is_empty() => context_menu::many_action(g, "duplicate"),
         Key::Command('a') if g.mode == Mode::Editor && g.has_picture() => {

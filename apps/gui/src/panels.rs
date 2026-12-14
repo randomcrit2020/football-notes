@@ -4,7 +4,7 @@ use football_notes_core::annotation::{Annotation, Layer, LabelFrame, LineKind, S
 use football_notes_core::players::{Class, Role};
 use rune::{Color, El, ScrollSpec, Tx, col, el, row, text};
 use rune::{PopupItem, PopupMenu};
-use rune_kit::{Button, Checkbox, IconButton, Kit, SegmentedControl, Slider, TextInput};
+use rune_kit::{Button, Checkbox, IconButton, Kit, NumberField, SegmentedControl, Slider, TextInput};
 use serde_json::{Value, json};
 
 use crate::edit::Tool;
@@ -384,6 +384,69 @@ fn swatches(current: football_notes_core::style::Color, key: &str, apply: fn(&st
     r
 }
 
+/// Keys of the number fields beside the sliders; each keeps its typing state in `Gui::numbers`.
+pub const NUMBER_FIELDS: &[&str] = &["width", "opacity", "lift", "head", "radius", "font-size", "trail-fade"];
+
+/// How a slider and its number field show and set one value.
+pub struct Number {
+    pub key: &'static str,
+    pub name: &'static str,
+    pub value: f64,
+    /// The slider's ends and step.
+    pub slider: (f64, f64, f64),
+    /// What may be typed: past the slider's ends, within these.
+    pub limits: (f64, f64),
+    pub decimals: u8,
+    pub unit: &'static str,
+    /// Applies a value; `true` when it is final (an undo step), false while dragging.
+    pub set: fn(&mut Gui, f64, bool),
+}
+
+/// A slider with the exact number beside it: drag for a rough value, or type one and press
+/// Enter (the arrow keys step it).
+pub fn number_row(g: &Gui, k: &Kit, n: Number) -> El {
+    let set = n.set;
+    let slider = Slider::new(n.key, n.value.clamp(n.slider.0, n.slider.1) as f32)
+        .range(n.slider.0 as f32..=n.slider.1 as f32)
+        .step(n.slider.2 as f32)
+        .value_text(String::new())
+        .on_change(move |g: &mut Gui, v: f32, done: bool| set(g, v as f64, done))
+        .build(k);
+    let key = n.key;
+    let number = NumberField::new(&g.numbers[key])
+        .label(n.name)
+        .range(n.limits.0..=n.limits.1)
+        .step(n.slider.2)
+        .decimals(n.decimals)
+        .allow_empty(false)
+        .controlled_value(Some(n.value))
+        .suffix(n.unit)
+        .on_edit(move |g: &mut Gui| g.numbers.get_mut(key).expect("a number field's state"))
+        // Enter applies the number and leaves the field (leaving commits it), so Ctrl+Z after
+        // it undoes the change to the drawing rather than the typing.
+        .on_key(|_: &mut Gui, ev: &rune::KeyEvent, tx: &mut Tx| {
+            if matches!(ev.key, rune::Key::Enter) {
+                tx.blur();
+                return true;
+            }
+            false
+        })
+        .on_commit(move |g: &mut Gui, v: Option<f64>| {
+            if let Some(v) = v {
+                set(g, v, true);
+            }
+        })
+        .build(k)
+        .key(format!("{key}-number"))
+        .w(84.0);
+    field(&format!("f-{key}"), n.name, row().gap(8.0).center_y().child(slider.grow(1.0).min_w(0.0)).child(number))
+}
+
+fn round(v: f64, decimals: i32) -> f64 {
+    let p = 10f64.powi(decimals);
+    (v * p).round() / p
+}
+
 fn drawing_inspector(g: &Gui, a: &Annotation, k: &Kit) -> Vec<El> {
     let kind = a.shape.type_name();
     let pitch = a.space == Space::Pitch;
@@ -396,25 +459,34 @@ fn drawing_inspector(g: &Gui, a: &Annotation, k: &Kit) -> Vec<El> {
         (_, false) => (1.0, 24.0, 0.5),
     };
     if !matches!(a.shape, Shape::Label(_) | Shape::Spotlight(_)) {
-        style.push(field(
-            "f-width",
-            "Width",
-            Slider::new("width", a.style.width as f32)
-                .range(lo..=hi)
-                .step(step)
-                .value_text(if pitch { format!("{:.2} m", a.style.width) } else { format!("{:.1} px", a.style.width) })
-                .on_change(|g: &mut Gui, v: f32, done: bool| g.patch_selected(json!({"style": {"width": (v as f64 * 100.0).round() / 100.0}}), done))
-                .build(k),
+        style.push(number_row(
+            g,
+            k,
+            Number {
+                key: "width",
+                name: "Width",
+                value: a.style.width,
+                slider: (lo, hi, step),
+                limits: if pitch { (0.01, 5.0) } else { (0.5, 200.0) },
+                decimals: if pitch { 2 } else { 1 },
+                unit: if pitch { " m" } else { " px" },
+                set: |g, v, done| g.patch_selected(json!({"style": {"width": round(v, 2)}}), done),
+            },
         ));
     }
-    style.push(field(
-        "f-opacity",
-        "Opacity",
-        Slider::new("opacity", a.style.opacity as f32)
-            .range(0.1..=1.0)
-            .step(0.05)
-            .on_change(|g: &mut Gui, v: f32, done: bool| g.patch_selected(json!({"style": {"opacity": (v as f64 * 100.0).round() / 100.0}}), done))
-            .build(k),
+    style.push(number_row(
+        g,
+        k,
+        Number {
+            key: "opacity",
+            name: "Opacity",
+            value: (a.style.opacity * 100.0).round(),
+            slider: (10.0, 100.0, 5.0),
+            limits: (0.0, 100.0),
+            decimals: 0,
+            unit: " %",
+            set: |g, v, done| g.patch_selected(json!({"style": {"opacity": round(v / 100.0, 2)}}), done),
+        },
     ));
     style.push(
         Checkbox::new(a.style.shadow)
@@ -448,26 +520,25 @@ fn drawing_inspector(g: &Gui, a: &Annotation, k: &Kit) -> Vec<El> {
                     .build(k),
             ));
             if pitch {
-                shape.push(field(
-                    "f-lift",
-                    "Lift",
-                    Slider::new("lift", x.lift as f32)
-                        .range(0.0..=10.0)
-                        .step(0.5)
-                        .value_text(format!("{:.1} m", x.lift))
-                        .on_change(|g: &mut Gui, v: f32, done: bool| g.patch_selected(json!({"lift": v as f64}), done))
-                        .build(k),
+                shape.push(number_row(
+                    g,
+                    k,
+                    Number { key: "lift", name: "Lift", value: x.lift, slider: (0.0, 10.0, 0.5), limits: (0.0, 40.0), decimals: 1, unit: " m", set: |g, v, done| g.patch_selected(json!({"lift": round(v, 2)}), done) },
                 ));
             }
-            shape.push(field(
-                "f-head",
-                "Head",
-                Slider::new("head", x.head.length as f32)
-                    .range(0.0..=8.0)
-                    .step(0.25)
-                    .value_text(if x.head.length == 0.0 { "none".into() } else { format!("{:.2}×", x.head.length) })
-                    .on_change(|g: &mut Gui, v: f32, done: bool| g.patch_selected(json!({"head": {"length": v as f64}}), done))
-                    .build(k),
+            shape.push(number_row(
+                g,
+                k,
+                Number {
+                    key: "head",
+                    name: "Head",
+                    value: x.head.length,
+                    slider: (0.0, 8.0, 0.25),
+                    limits: (0.0, 20.0),
+                    decimals: 2,
+                    unit: " ×",
+                    set: |g, v, done| g.patch_selected(json!({"head": {"length": round(v, 2)}}), done),
+                },
             ));
             shape.push(
                 Button::new(if x.controls.is_empty() { "Add a bend" } else { "Make straight" })
@@ -480,14 +551,19 @@ fn drawing_inspector(g: &Gui, a: &Annotation, k: &Kit) -> Vec<El> {
                     .key("f-bend"),
             );
         }
-        Shape::Ellipse(x) => shape.push(field(
-            "f-radius",
-            "Radius",
-            Slider::new("radius", x.radius as f32)
-                .range(if pitch { 0.3..=6.0 } else { 5.0..=200.0 })
-                .step(if pitch { 0.05 } else { 1.0 })
-                .on_change(|g: &mut Gui, v: f32, done: bool| g.patch_selected(json!({"radius": (v as f64 * 100.0).round() / 100.0}), done))
-                .build(k),
+        Shape::Ellipse(x) => shape.push(number_row(
+            g,
+            k,
+            Number {
+                key: "radius",
+                name: "Radius",
+                value: x.radius,
+                slider: if pitch { (0.3, 6.0, 0.05) } else { (5.0, 200.0, 1.0) },
+                limits: if pitch { (0.05, 40.0) } else { (1.0, 2000.0) },
+                decimals: if pitch { 2 } else { 0 },
+                unit: if pitch { " m" } else { " px" },
+                set: |g, v, done| g.patch_selected(json!({"radius": round(v, 2)}), done),
+            },
         )),
         Shape::Label(x) => {
             shape.push(
@@ -509,14 +585,19 @@ fn drawing_inspector(g: &Gui, a: &Annotation, k: &Kit) -> Vec<El> {
                     .on_pick(|g: &mut Gui, i: usize, _: &mut Tx| g.patch_selected(json!({"frame": (["underline", "box"][i])}), true))
                     .build(k),
             ));
-            shape.push(field(
-                "f-size",
-                "Size",
-                Slider::new("font-size", a.style.font.size as f32)
-                    .range(12.0..=64.0)
-                    .step(1.0)
-                    .on_change(|g: &mut Gui, v: f32, done: bool| g.patch_selected(json!({"style": {"font": {"size": v.round() as f64}}}), done))
-                    .build(k),
+            shape.push(number_row(
+                g,
+                k,
+                Number {
+                    key: "font-size",
+                    name: "Size",
+                    value: a.style.font.size,
+                    slider: (12.0, 64.0, 1.0),
+                    limits: (4.0, 400.0),
+                    decimals: 1,
+                    unit: if pitch { " m" } else { " px" },
+                    set: |g, v, done| g.patch_selected(json!({"style": {"font": {"size": round(v, 1)}}}), done),
+                },
             ));
             // One dropdown: the fonts in use and a few suggestions, or any other name typed in.
             let family = a.style.font.family.clone();
@@ -592,6 +673,11 @@ fn drawing_inspector(g: &Gui, a: &Annotation, k: &Kit) -> Vec<El> {
             .key("hide"),
         Button::new("Delete").on_press(delete_selected).help("Delete").build(k).key("delete"),
     ];
+    let style_row = row()
+        .key("style-copy")
+        .gap(6.0)
+        .child(Button::new("Copy style").on_press(crate::styles::copy).help("Ctrl+Shift+C: this drawing's colour, width, opacity, text and shadow, to paste on others").build(k).key("copy-style"))
+        .child(Button::new("Paste style").disabled(g.copied_style.is_none()).on_press(crate::styles::paste).help("Ctrl+Shift+V: the copied style on the selected drawings").build(k).key("paste-style"));
     if g.gallery.is_some() {
         actions.push(
             Button::new(format!("Use as house {kind} style"))
@@ -606,6 +692,7 @@ fn drawing_inspector(g: &Gui, a: &Annotation, k: &Kit) -> Vec<El> {
                 .key("house-style"),
         );
     }
+    actions.insert(0, style_row);
     out.push(section("s-actions", "Actions", actions));
     out
 }
@@ -707,6 +794,9 @@ fn many_inspector(g: &Gui, k: &Kit) -> Vec<El> {
     }
     for (label, id, help) in [("Copy", "copy", "Ctrl+C"), ("Duplicate", "duplicate", "Ctrl+D"), ("Hide", "hide", "They stay in the project"), ("Delete", "delete", "Delete")] {
         actions.push(Button::new(label).on_press(move |g: &mut Gui| crate::context_menu::many_action(g, id)).help(help).build(k).key(format!("many-{id}")));
+    }
+    if g.copied_style.is_some() {
+        actions.insert(0, Button::new(format!("Paste style on all {n}")).on_press(crate::styles::paste).help("Ctrl+Shift+V: the copied colour, width, opacity and text on every selected drawing").build(k).key("many-paste-style"));
     }
     vec![
         section("s-many", &format!("{n} drawings selected"), lines),

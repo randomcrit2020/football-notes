@@ -126,6 +126,7 @@ pub fn many_menu(g: &Gui) -> PopupMenu {
         .item(item("join-links", "Join into one link").enabled(can_join(g)))
         .separator()
         .item(item("copy", &format!("Copy {n} drawings")))
+        .item(item("paste-style", &format!("Paste style on all {n} (Ctrl+Shift+V)")).enabled(g.copied_style.is_some()))
         .item(item("duplicate", "Duplicate"))
         .item(item("hide", "Hide"))
         .separator()
@@ -137,6 +138,7 @@ pub fn many_action(g: &mut Gui, action: &str) {
     match action {
         "join-links" => join_links(g),
         "copy" => copy_many(g, &ids),
+        "paste-style" => crate::styles::paste(g),
         "duplicate" => {
             let copies: Vec<_> = ids.iter().filter_map(|id| g.doc.annotation(id).cloned()).collect();
             place_copies(g, copies, None);
@@ -235,6 +237,9 @@ pub fn menu(g: &Gui, target: &Target, pin: Option<(usize, bool)>) -> PopupMenu {
                 .item(item("layer-over", "Over the players").checked(a.layer == Layer::OverPlayers))
                 .item(item("layer-under", "Under the players").checked(a.layer == Layer::UnderPlayers));
             m = m
+                .item(item("copy-style", "Copy style (Ctrl+Shift+C)"))
+                .item(item("paste-style", "Paste style (Ctrl+Shift+V)").enabled(g.copied_style.is_some()))
+                .separator()
                 .item(item("copy", "Copy (Ctrl+C)"))
                 .item(item("duplicate", "Duplicate (Ctrl+D)"))
                 .item(item("hide", "Hide"))
@@ -317,6 +322,8 @@ pub fn rename(g: &mut Gui, id: &str) {
 pub fn act(g: &mut Gui, target: &Target, p: Px, id: &str) {
     match (target, id) {
         (_, "fit") => g.fit_view(),
+        (Target::Drawing(_), "copy-style") => crate::styles::copy(g),
+        (Target::Drawing(_), "paste-style") => crate::styles::paste(g),
         (_, "actual") => g.actual_pixels(),
         (_, "lock") => g.view_locked = !g.view_locked,
         (_, "tool-select") => {

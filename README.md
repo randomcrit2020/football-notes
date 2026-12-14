@@ -49,7 +49,9 @@ drawings; all rights stay with their owners.</sub>
   installed font or Google Font).
 - **Draws:** rings (a click on a player fits one around them), pass / run / dribble arrows,
   zones, links, distances, labels that snap to rings, spotlights and freehand. Right-click
-  anything for its options; Ctrl+C / Ctrl+V copies drawings, even into another picture.
+  anything for its options; Ctrl+C / Ctrl+V copies drawings, even into another picture. A new
+  drawing starts with the style of the last one of its kind, Ctrl+Shift+C / Ctrl+Shift+V copies
+  a style from one drawing to others, and every slider has a box to type the exact number.
 - **Exports** PNG and JPEG, galleries for an article (captions, alt text, a contact sheet), and
   layered web pages where labels stay real text.
 - **Works from video:** scrub a full match frame by frame and take moments straight into a

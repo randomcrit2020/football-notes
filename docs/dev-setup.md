@@ -276,6 +276,16 @@ watch; its changes show up straight away. `--models` and `--device` work as in t
 - **Copy and paste:** Ctrl+C / Ctrl+V (also into another picture of a gallery: pitch drawings
   land on the same place on the pitch), Ctrl+D duplicates, right-click empty space to paste
   there.
+- **Styles that carry over:** a new drawing starts with the style of the last drawing of its
+  kind that was changed (rings, arrows, lines without a head, labels and so on, each on the
+  pitch or the screen, since widths are metres on one and pixels on the other); a gallery's
+  house style is the start. The app keeps them in `%APPDATA%\football-notes\styles.json`
+  (`apps/gui/src/styles.rs`). Copy style / Paste style (Ctrl+Shift+C / V, the inspector's
+  Actions, the right-click menu) puts one drawing's colour, width, opacity, shadow, fill and
+  font on all the selected drawings in one undo step; between pitch and screen drawings the
+  width and text size stay as they are.
+- **Exact numbers:** every slider in the inspector has a number box beside it (Enter applies,
+  ↑ / ↓ step it); typed values may go past the slider's ends.
 - **"?" (bottom right, F1 or ?):** every feature and shortcut in one list.
 - **Right-click:** a menu for what is under the pointer. A drawing: copy, duplicate, edit text
   (labels), hide, layer, bring forward / send backward, delete. A ring also: add or edit its

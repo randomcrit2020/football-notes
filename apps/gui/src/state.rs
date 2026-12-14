@@ -335,6 +335,12 @@ pub struct Gui {
     pub ghost: bool,
     /// Drawings copied with Ctrl+C or the right-click menu.
     pub clipboard: Vec<football_notes_core::annotation::Annotation>,
+    /// The look new drawings of each kind start with: the last one changed.
+    pub remembered: crate::styles::Remembered,
+    /// A style taken with Copy style.
+    pub copied_style: Option<crate::styles::Copied>,
+    /// The number fields beside the inspector's sliders, by key.
+    pub numbers: HashMap<&'static str, rune_kit::NumberFieldState>,
     /// The "?" panel of features and shortcuts is open.
     pub help_open: bool,
     /// The player whose line-up list is open again after they were named ("Change…").
@@ -413,6 +419,9 @@ impl Gui {
             font_custom: None,
             ghost: false,
             clipboard: Vec::new(),
+            remembered: Default::default(),
+            copied_style: None,
+            numbers: crate::panels::NUMBER_FIELDS.iter().map(|k| (*k, rune_kit::NumberFieldState::new(None))).collect(),
             help_open: false,
             roster_open: None,
             hover_player: None,
@@ -432,9 +441,14 @@ impl Gui {
     }
 
     /// Runs a command on the worker. `after` runs with its result once it succeeds.
-    pub fn exec(&mut self, name: &str, args: Value, after: Option<After>) {
+    pub fn exec(&mut self, name: &str, mut args: Value, after: Option<After>) {
         if matches!(name, "calibrate" | "detect_players") && crate::models_view::ask_if_missing(self) {
             return;
+        }
+        match name {
+            "add_annotation" => crate::styles::apply(self, &mut args),
+            "label_player" => crate::styles::apply_label(self, &mut args),
+            _ => {}
         }
         self.busy.push(name.to_string());
         self.worker.submit(Job::Call { name: name.into(), args, after, quiet: false });
@@ -682,6 +696,11 @@ impl Gui {
             }
         }
         if send {
+            if crate::styles::changes_look(&patch)
+                && let Some(a) = self.doc.annotation(&id).cloned()
+            {
+                crate::styles::remember(self, &a);
+            }
             self.exec_quiet("update_annotation", json!({"id": id, "patch": patch}));
         }
     }
@@ -702,6 +721,9 @@ impl Gui {
 
     /// A new drawing as `build` makes it, with the house style, for previewing.
     pub fn draft(&self, args: &Value) -> Option<Annotation> {
+        // As `exec` sends it: the remembered look of its kind, under what the tool gave.
+        let mut args = args.clone();
+        crate::styles::apply(self, &mut args);
         let mut v = args.get("annotation")?.clone();
         let kind = v.get("type").and_then(Value::as_str).unwrap_or_default().to_string();
         if let Some(styles) = self.gallery.as_ref().and_then(|g| g.pointer("/house/styles")) {
@@ -710,6 +732,9 @@ impl Gui {
                 if let Some(p) = styles.get(k) {
                     merge_patch(&mut style, p);
                 }
+            }
+            if let Some(given) = v.get("style") {
+                merge_patch(&mut style, given);
             }
             v["style"] = style;
         }
