@@ -807,6 +807,18 @@ fn describe(name: &str, v: &Value) -> String {
             "export_web" => format!("Web page written: {}", v["path"].as_str().unwrap_or_default()),
         "render" => format!("Wrote {}", v["written"].as_str().unwrap_or_default()),
         "add_entry" => format!("Added {}", v["slug"].as_str().unwrap_or_default()),
+        "retrack_clip" => format!(
+            "Tracked again: {} players followed (was {}), {} through the whole clip{}",
+            v["tracks"],
+            v["tracks_before"],
+            v["whole_clip_tracks"],
+            match v["fixes_cleared"].as_u64() {
+                Some(n) if n > 0 => format!("; {n} hand fixes cleared"),
+                _ => String::new(),
+            }
+        ),
+        "fix_track" => "Tracking fixed: routes and drawings redrawn (Ctrl+Z takes it back)".into(),
+        "remove_track_fix" => "Fix taken back".into(),
         _ => name.replace('_', " "),
     }
 }

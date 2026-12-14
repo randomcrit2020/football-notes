@@ -1654,7 +1654,7 @@ fn clip_fixture_lost(dir: &Path, lost: bool) -> Option<(PathBuf, PathBuf)> {
             if lost && (25..27).contains(&f) {
                 return Vec::new();
             }
-            vec![serde_json::from_value(json!({"id": id, "class": "person", "bbox": [q.x - 8.0, q.y - 40.0, q.x + 8.0, q.y], "foot": [q.x, q.y], "pitch": p, "team": "a"})).unwrap()]
+            vec![serde_json::from_value(json!({"id": id, "class": "person", "score": 0.9, "bbox": [q.x - 8.0, q.y - 40.0, q.x + 8.0, q.y], "foot": [q.x, q.y], "pitch": p, "team": "a"})).unwrap()]
         })
         .collect();
     let data = football_notes_api::clip::ClipData {
@@ -1937,11 +1937,22 @@ fn a_player_the_tracking_lost_is_joined_back_by_hand() {
     let last = *t.points.last().unwrap();
     assert!((last[0] - (-10.0 + 0.2 * 40.0)).abs() < 0.2, "the route reaches them: {last:?}");
     // The clip section lists the fix; Ctrl+Z takes it back.
+    assert!(rt.find("track-retrack").is_some(), "Track again, in the Tracking section too");
     rt.update(|g, _| g.selected_player = None);
     settle(&mut rt);
     assert!(rt.find("fix-0").is_some());
+    assert!(rt.find("clip-retrack").is_some(), "and in the Clip section, with nothing selected");
     key(&mut rt, Key::Command('z'), true);
     settle(&mut rt);
     assert!(rt.state.doc.clip.as_ref().unwrap().fixes.is_empty());
     assert!((ring_centre(&rt.state, &ring)[0] - (-10.0 + 0.2 * 24.0)).abs() < 0.2);
+
+    // Tracking again joins the two by itself (the latest tracking), and says when it is done.
+    rt.click("clip-retrack");
+    settle(&mut rt);
+    assert!(rt.state.status.starts_with("Tracked again:"), "says when it is done: {}", rt.state.status);
+    rt.update(|g, _| crate::clip_view::goto(g, 45));
+    settle(&mut rt);
+    let c = ring_centre(&rt.state, &ring);
+    assert!((c[0] - (-10.0 + 0.2 * 45.0)).abs() < 0.2, "on the player again: {c:?}");
 }

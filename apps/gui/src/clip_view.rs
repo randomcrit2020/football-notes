@@ -657,6 +657,7 @@ pub fn track_section(g: &Gui, d: &football_notes_core::players::Detection, k: &K
     let v = g.clip_candidates.as_ref().and_then(|x| x.value.as_ref()).filter(|v| v["track"] == track && v["frame"] == f);
     let Some(v) = v else {
         body.push(small("Looking at the tracking…"));
+        body.push(retrack_button(k).key("track-retrack"));
         return Some(section("s-track", "Tracking", body));
     };
     let (start, end) = (v["frames"][0].as_u64().unwrap_or(0), v["frames"][1].as_u64().unwrap_or(0));
@@ -715,6 +716,7 @@ pub fn track_section(g: &Gui, d: &football_notes_core::players::Detection, k: &K
             .key("track-split"),
     );
     body.push(small("Routes and drawings that follow them are redrawn after a fix; Ctrl+Z takes it back.").wrap());
+    body.push(retrack_button(k).key("track-retrack"));
     Some(section("s-track", "Tracking", body))
 }
 
@@ -742,12 +744,14 @@ pub fn fixes_list(g: &Gui, k: &Kit) -> Vec<El> {
                 .child(Button::new("Take back").on_press(move |g: &mut Gui| g.exec("remove_track_fix", json!({"index": i}), None)).build(k).key(format!("fix-remove-{i}"))),
         );
     }
-    out.push(
-        Button::new("Track the players again")
-            .on_press(|g: &mut Gui| g.exec("retrack_clip", json!({}), None))
-            .help("Follows the players again with the latest tracking (a second or two; the models are not run again). Drawings keep their players; hand fixes are cleared.")
-            .build(k)
-            .key("clip-retrack"),
-    );
+    out.push(retrack_button(k).key("clip-retrack"));
     out
+}
+
+/// Follows the clip's players again with the latest tracking.
+fn retrack_button(k: &Kit) -> El {
+    Button::new("Track the players again")
+        .on_press(|g: &mut Gui| g.exec("retrack_clip", json!({}), None))
+        .help("Follows the players again with the latest tracking (a second or two; the models are not run again). For a clip made with an older version. Drawings keep their players; hand fixes are cleared.")
+        .build(k)
 }

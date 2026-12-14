@@ -327,8 +327,10 @@ watch; its changes show up straight away. `--models` and `--device` work as in t
   are rebuilt from where the people were found in each frame, so routes, rings, labels and
   every following point take the corrected way; drawings that followed a joined track follow
   the one it joined. Fixes are saved in the project and listed in the Clip section, each with
-  Take back (Ctrl+Z works too). "Track the players again" re-runs the tracking on a clip made
-  with an older version (a second or two; drawings keep their players, fixes are cleared). Moving through the clip is not an
+  Take back (Ctrl+Z works too). "Track the players again" (in the Clip section with nothing
+  selected, and in a player's Tracking section) re-runs the tracking on a clip made with an
+  older version: a second or two, then the status line at the bottom says "Tracked again" with
+  how many players are followed. Drawings keep their players; fixes are cleared. Moving through the clip is not an
   unsaved change, and undo keeps the frame shown.
 
 How a clip is made (`api::clip`): the pitch model and the players model look at every frame
