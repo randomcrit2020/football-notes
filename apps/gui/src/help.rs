@@ -56,6 +56,8 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("A ring's label follows the ring", "Drag the ring"),
             ("Name, spotlight or glow a ring", "Right-click it"),
             ("Vision cone: where a player looks", "E, drag from them"),
+            ("Write on the grass (as PRESS)", "G, click the pitch"),
+            ("Put a label's text on the grass", "Inspector: On the grass"),
             ("Turn / widen a vision cone", "Drag its far dot / corner dot"),
             ("Ring and name a player at once", "Right-click them"),
         ],

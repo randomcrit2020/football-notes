@@ -315,7 +315,7 @@ pub fn rename(g: &mut Gui, id: &str) {
     let Some(a) = g.doc.annotation(id) else { return };
     let Shape::Label(l) = &a.shape else { return };
     let text = rune::TextEdit::new(&l.text);
-    g.name_dialog = Some(NameDialog { target: [0.0, 0.0], player: None, text, edit: Some(id.to_string()) });
+    g.name_dialog = Some(NameDialog { target: [0.0, 0.0], player: None, text, edit: Some(id.to_string()), grass: false });
 }
 
 /// Does menu item `id` on `target` (`p`: where the menu opened, frame pixels).
@@ -399,7 +399,7 @@ fn player_action(g: &mut Gui, pid: &str, action: &str) {
             if d.roster_id.is_some() {
                 g.exec("label_player", json!({"id": pid}), Some(Box::new(select_new)));
             } else {
-                g.name_dialog = Some(NameDialog { target: d.foot, player: Some(d.id.clone()), text: rune::TextEdit::new(""), edit: None });
+                g.name_dialog = Some(NameDialog { target: d.foot, player: Some(d.id.clone()), text: rune::TextEdit::new(""), edit: None, grass: false });
             }
         }
         "ring" => {
@@ -415,7 +415,7 @@ fn player_action(g: &mut Gui, pid: &str, action: &str) {
                 if d.roster_id.is_some() {
                     g.exec("label_player", json!({"id": pid}), Some(Box::new(select_new)));
                 } else {
-                    g.name_dialog = Some(NameDialog { target: d.foot, player: Some(d.id.clone()), text: rune::TextEdit::new(""), edit: None });
+                    g.name_dialog = Some(NameDialog { target: d.foot, player: Some(d.id.clone()), text: rune::TextEdit::new(""), edit: None, grass: false });
                 }
             }
         }
@@ -456,7 +456,7 @@ pub fn name_ring(g: &mut Gui, id: &str) {
     let Some(at) = m.to_pixel(e.center, ring.space) else { return };
     match player {
         Some((pid, true)) => g.exec("label_player", json!({"id": pid}), Some(Box::new(select_new))),
-        other => g.name_dialog = Some(NameDialog { target: at, player: other.map(|p| p.0), text: rune::TextEdit::new(""), edit: None }),
+        other => g.name_dialog = Some(NameDialog { target: at, player: other.map(|p| p.0), text: rune::TextEdit::new(""), edit: None, grass: false }),
     }
 }
 

@@ -2100,7 +2100,7 @@ fn vision_cones() {
     rt.click("cone-left");
     settle(&mut rt);
     assert_eq!(selected_cone(&rt).direction, 60.0, "anticlockwise on the pitch is +, 15° at first");
-    type_number(&mut rt, "cone-step", "2.5");
+    type_number(&mut rt, "turn-step", "2.5");
     rt.click("cone-right");
     settle(&mut rt);
     assert_eq!(selected_cone(&rt).direction, 57.5, "by the typed step");
@@ -2132,4 +2132,74 @@ fn vision_cones() {
     assert_ne!(rt.state.selected.as_deref(), Some(id.as_str()));
     assert_eq!((n.direction, n.spread, n.fade), (0.0, 80.0, 0.5));
     assert!((n.length - c.length).abs() < 1e-9, "the last length: {n:?}");
+}
+
+/// Text on the grass: the Pitch text tool writes it, the inspector sizes and turns it by typed
+/// numbers and the turn buttons, its dot turns it, and a name label can be put on the grass.
+#[test]
+fn text_on_the_grass() {
+    let dir = tmp("grass-text");
+    let p = project(&dir, "frame");
+    let mut rt = runtime(&dir);
+    rt.update(|g, _| crate::files::open(g, &p));
+    settle(&mut rt);
+    key(&mut rt, Key::Text("g".into()), false);
+    assert_eq!(rt.state.tool, crate::edit::Tool::GrassText);
+    let at = pitch_px(&rt, [-20.0, -5.0]);
+    click_at(&mut rt, at);
+    assert!(rt.state.name_dialog.as_ref().is_some_and(|d| d.grass), "asks for the text");
+    for c in "PRESS".chars() {
+        key(&mut rt, Key::Text(c.to_string()), false);
+    }
+    key(&mut rt, Key::Enter, false);
+    let a = rt.state.selected_annotation().expect("placed and selected").clone();
+    let Shape::Label(l) = &a.shape else { panic!("a label") };
+    assert!(l.on_grass && l.text == "PRESS" && !l.pointer, "{l:?}");
+    assert!((l.target[0] + 20.0).abs() < 0.3 && (l.target[1] + 5.0).abs() < 0.3, "where it was clicked: {:?}", l.target);
+    assert_eq!(a.layer, football_notes_core::annotation::Layer::UnderPlayers);
+    assert!(!a.style.shadow, "paint has no shadow");
+    assert!(rt.find("f-grass").is_some() && rt.find("f-frame").is_none() && rt.find("f-color").is_none(), "grass controls, no frame or line colour");
+
+    type_number(&mut rt, "grass-size", "3.5");
+    type_number(&mut rt, "grass-angle", "30");
+    let grass = |rt: &Runtime<Gui>| match &rt.state.selected_annotation().unwrap().shape {
+        Shape::Label(l) => (l.grass_size, l.angle_deg),
+        _ => panic!(),
+    };
+    assert_eq!(grass(&rt), (3.5, 30.0));
+    rt.click("grass-right");
+    settle(&mut rt);
+    assert_eq!(grass(&rt).1, 15.0, "clockwise by the 15° step");
+    // The dot beside it turns it to read towards the pointer.
+    let dot = crate::edit::handles(rt.state.selected_annotation().unwrap(), &rt.state.doc).into_iter().find(|h| h.0 == crate::edit::Handle::Aim).unwrap().1;
+    let to = pitch_px(&rt, [-20.0, 5.0]);
+    drag(&mut rt, dot, to);
+    assert!((grass(&rt).1 - 90.0).abs() < 2.0, "reads towards the far touchline: {:?}", grass(&rt));
+    let id = rt.state.selected.clone().unwrap();
+    let saved = rt.state.app.lock().unwrap().doc().annotation(&id).unwrap().clone();
+    assert!(matches!(&saved.shape, Shape::Label(l) if l.grass_size == 3.5 && (l.angle_deg - 90.0).abs() < 2.0), "in the project");
+    shot(&mut rt, "grass-text");
+
+    // The next grass text takes its size and rotation; a name label stays a name label.
+    let next = pitch_px(&rt, [-26.0, 7.0]);
+    click_at(&mut rt, next);
+    key(&mut rt, Key::Text("1".into()), false);
+    key(&mut rt, Key::Enter, false);
+    let (size, angle) = grass(&rt);
+    assert_ne!(rt.state.selected.as_deref(), Some(id.as_str()), "a new one");
+    assert!(size == 3.5 && (angle - 90.0).abs() < 2.0, "like the last: {size} {angle}");
+    key(&mut rt, Key::Text("t".into()), false);
+    let empty = pitch_px(&rt, [-36.0, -7.0]);
+    click_at(&mut rt, empty);
+    assert!(rt.state.name_dialog.as_ref().is_some_and(|d| !d.grass), "tool {:?}, dialog {:?}, sel {:?}", rt.state.tool, rt.state.name_dialog.as_ref().map(|d| d.grass), rt.state.selected_annotation().map(|a| &a.shape));
+    for c in "Space".chars() {
+        key(&mut rt, Key::Text(c.to_string()), false);
+    }
+    key(&mut rt, Key::Enter, false);
+    assert!(matches!(&rt.state.selected_annotation().unwrap().shape, Shape::Label(l) if !l.on_grass), "a name label");
+    // Switched onto the grass from the inspector.
+    rt.click("f-grass");
+    settle(&mut rt);
+    let id = rt.state.selected.clone().unwrap();
+    assert!(matches!(&rt.state.app.lock().unwrap().doc().annotation(&id).unwrap().shape, Shape::Label(l) if l.on_grass));
 }

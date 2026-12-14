@@ -50,14 +50,21 @@ pub struct Copied {
     pub space: Space,
 }
 
-/// "arrow/pitch", "line/screen", "label/screen"…
-fn key(kind: &str, line: bool, space: &str) -> String {
-    format!("{}/{space}", if kind == "arrow" && line { "line" } else { kind })
+/// "arrow/pitch", "line/screen", "label/screen", "grass-text/pitch"…: an arrow without a head is
+/// a line, a label on the grass is text on the grass (so a name label never starts on the grass).
+fn key(kind: &str, line: bool, grass: bool, space: &str) -> String {
+    let name = match kind {
+        "arrow" if line => "line",
+        "label" if grass => "grass-text",
+        k => k,
+    };
+    format!("{name}/{space}")
 }
 
 fn key_of(a: &Annotation) -> String {
     let line = matches!(&a.shape, Shape::Arrow(x) if x.head.length == 0.0);
-    key(a.shape.type_name(), line, space_name(a.space))
+    let grass = matches!(&a.shape, Shape::Label(x) if x.on_grass);
+    key(a.shape.type_name(), line, grass, space_name(a.space))
 }
 
 fn space_name(s: Space) -> &'static str {
@@ -71,6 +78,10 @@ fn space_name(s: Space) -> &'static str {
 fn look(a: &Annotation) -> Value {
     let mut v = json!({"style": a.style});
     match &a.shape {
+        Shape::Label(x) if x.on_grass => {
+            v["grass_size"] = json!(x.grass_size);
+            v["angle_deg"] = json!(x.angle_deg);
+        }
         Shape::Label(x) => v["frame"] = json!(x.frame),
         Shape::Cone(x) => {
             v["spread"] = json!(x.spread);
@@ -96,8 +107,10 @@ pub fn apply(g: &Gui, args: &mut Value) {
     let Some(ann) = args.get_mut("annotation").and_then(Value::as_object_mut) else { return };
     let kind = ann.get("type").and_then(Value::as_str).unwrap_or_default().to_string();
     let line = ann.get("head").and_then(|h| h.get("length")).and_then(Value::as_f64) == Some(0.0);
+    let grass = ann.get("on_grass").and_then(Value::as_bool) == Some(true);
     let space = ann.get("space").and_then(Value::as_str).unwrap_or("pitch").to_string();
-    let Some(look) = g.remembered.by_kind.get(&key(&kind, line, &space)).cloned().or_else(|| first_look(&kind, &space)) else { return };
+    let k = key(&kind, line, grass, &space);
+    let Some(look) = g.remembered.by_kind.get(&k).cloned().or_else(|| first_look(&k)) else { return };
     let mut merged = look;
     merge_patch(&mut merged, &Value::Object(ann.clone()));
     if let Value::Object(m) = merged {
@@ -113,15 +126,21 @@ pub fn apply_label(g: &Gui, args: &mut Value) {
     }
     let id = args.get("id").and_then(Value::as_str).unwrap_or_default();
     let pitch = g.doc.calibration.is_some() && g.doc.detection(id).is_some_and(|d| d.pitch.is_some());
-    if let Some(style) = g.remembered.by_kind.get(&key("label", false, if pitch { "pitch" } else { "screen" })).and_then(|l| l.get("style")) {
+    if let Some(style) = g.remembered.by_kind.get(&key("label", false, false, if pitch { "pitch" } else { "screen" })).and_then(|l| l.get("style")) {
         args["style"] = style.clone();
     }
 }
 
 /// The look of a kind's first drawing, before any is changed, where the plain default does not
-/// suit: a vision cone's sides are thin lines.
-fn first_look(kind: &str, space: &str) -> Option<Value> {
-    (kind == "cone").then(|| if space == "pitch" { json!({"style": {"width": 0.1}}) } else { json!({"style": {"width": 2.0}, "length": 250.0}) })
+/// suit: a vision cone's sides are thin lines; text on the grass is a little see-through, like
+/// paint, with no shadow.
+fn first_look(key: &str) -> Option<Value> {
+    match key {
+        "cone/pitch" => Some(json!({"style": {"width": 0.1}})),
+        "cone/screen" => Some(json!({"style": {"width": 2.0}, "length": 250.0})),
+        "grass-text/pitch" => Some(json!({"style": {"shadow": false, "text_color": "#FFFFFFD9"}})),
+        _ => None,
+    }
 }
 
 /// Copy style: the selected drawing's look.
@@ -191,5 +210,5 @@ pub fn on_update(g: &mut Gui, name: &str, args: &Value) {
 
 /// Whether a patch changes the look (so the drawing's kind should remember it).
 fn changes_look(patch: &Value) -> bool {
-    patch.as_object().is_some_and(|m: &Map<String, Value>| ["style", "frame", "spread", "length", "fade"].iter().any(|k| m.contains_key(*k)))
+    patch.as_object().is_some_and(|m: &Map<String, Value>| ["style", "frame", "spread", "length", "fade", "on_grass", "grass_size", "angle_deg"].iter().any(|k| m.contains_key(*k)))
 }

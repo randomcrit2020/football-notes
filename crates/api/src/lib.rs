@@ -36,6 +36,7 @@ Layers: "under_players" (default: players stand in front of the drawing), "over_
 
 Examples:
 - ring under a player: {"type": "ellipse", "center": [x, y], "style": {"color": "#F2C230", "width": 0.16}}
+- text painted on the grass (as PRESS or 1v1): {"type": "label", "text": "PRESS", "target": [x, y], "on_grass": true, "grass_size": 2.4, "angle_deg": 0, "layer": "under_players", "style": {"text_color": "#FFFFFFD9", "shadow": false}}; target is the middle of the text, grass_size the letter height in metres, angle_deg the reading direction from +x (the right-hand goal) towards +y (the far touchline)
 - vision cone (where a player looks or scans): {"type": "cone", "apex": [x, y], "direction": 30, "spread": 60, "length": 18, "fade": 0.75, "style": {"color": "#FFFFFF", "width": 0.1}}; direction in degrees from +x (the right-hand goal) towards +y (the far touchline), spread is the full opening angle, width the side lines (0: none), fade how much it fades by the far edge
 - name label (broadcast style: text on an underline with a leader to the ring; "offset" in pixels moves it, negative x puts the text left of the player): {"type": "label", "text": "(10) K. Mbappe", "target": [x, y], "layer": "top", "offset": [-30, 62], "style": {"color": "#F2C230", "font": {"family": "Times New Roman", "size": 27, "weight": 400}}}. "frame": "box" draws a filled box instead.
 - run: {"type": "arrow", "start": [x1, y1], "end": [x2, y2], "line": "dashed"}; pass: "line": "solid"; lofted pass: "lift": 4; dribble: "line": "wavy"; curve: "controls": [[x, y]]

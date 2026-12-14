@@ -49,6 +49,8 @@ pub enum Tool {
     Link,
     Distance,
     Label,
+    /// Text painted flat on the pitch.
+    GrassText,
     Spotlight,
     Freehand,
     /// Shows how the camera fits the pitch and fixes it by hand.
@@ -57,7 +59,7 @@ pub enum Tool {
 
 impl Tool {
     /// One button each; the Zone button stands for every zone shape.
-    pub const ALL: [Tool; 14] = [
+    pub const ALL: [Tool; 15] = [
         Tool::Select,
         Tool::Ring,
         Tool::Cone,
@@ -69,6 +71,7 @@ impl Tool {
         Tool::Link,
         Tool::Distance,
         Tool::Label,
+        Tool::GrassText,
         Tool::Spotlight,
         Tool::Freehand,
         Tool::Camera,
@@ -87,6 +90,7 @@ impl Tool {
             Tool::Link => "Link",
             Tool::Distance => "Distance",
             Tool::Label => "Label",
+            Tool::GrassText => "Pitch text",
             Tool::Spotlight => "Spotlight",
             Tool::Freehand => "Freehand",
             Tool::Camera => "Camera",
@@ -107,6 +111,7 @@ impl Tool {
             Tool::Link => "k",
             Tool::Distance => "d",
             Tool::Label => "t",
+            Tool::GrassText => "g",
             Tool::Spotlight => "s",
             Tool::Freehand => "f",
             Tool::Camera => "c",
@@ -137,6 +142,7 @@ impl Tool {
             Tool::Link => "Click the players to link, then press Enter or double-click.",
             Tool::Distance => "Drag between two points (or players).",
             Tool::Label => "Click a player or a ring to name them; on a ring the line starts at its edge.",
+            Tool::GrassText => "Click the grass where the text goes and type it: it is painted flat on the pitch. Turn and size it in the inspector, or drag its dots.",
             Tool::Spotlight => "Drag over the area to keep lit.",
             Tool::Freehand => "Draw with the mouse; hold Shift for a straight line.",
             Tool::Camera => "How the camera fits: drag a dot or a line end to where it really is, or a yellow pitch line onto the real one.",
@@ -396,6 +402,13 @@ pub fn build(tool: Tool, points: &[Px], doc: &Document) -> Option<Value> {
             }
             v
         }
+        Tool::GrassText => {
+            // Only on a pitch the camera is known for; under the players, like the paint.
+            if space != Space::Pitch {
+                return None;
+            }
+            json!({"type": "label", "text": "Text", "target": tidy(m.to_space(first, space)?, space), "on_grass": true, "pointer": false, "layer": "under_players"})
+        }
     };
     let mut v = shape;
     v["space"] = json!(sp);
@@ -427,7 +440,8 @@ pub enum Handle {
     Radius(usize),
     /// A label's text position (sets the offset, in pixels).
     LabelText,
-    /// A vision cone's far middle (sets the direction and the length).
+    /// A vision cone's far middle (sets the direction and the length), or the dot that turns
+    /// text on the grass.
     Aim,
     /// A vision cone's far corner (sets the spread).
     Spread,
@@ -561,6 +575,7 @@ pub fn handles(a: &Annotation, doc: &Document) -> Vec<(Handle, Px)> {
                 }
             }
         }
+        Shape::Label(x) if x.on_grass && a.space == Space::Pitch => out.extend(m.to_pixel(grass_turn_point(x), a.space).map(|p| (Handle::Aim, p))),
         Shape::Label(x) => {
             if let Some(t) = m.to_pixel(x.target, a.space) {
                 out.push((Handle::LabelText, [t[0] + x.offset[0], t[1] + x.offset[1]]));
@@ -602,10 +617,16 @@ pub fn move_handle(a: &Annotation, handle: Handle, px: Px, doc: &Document) -> Op
         }
         Handle::Aim => {
             let p = m.to_space(px, a.space)?;
-            let Shape::Cone(x) = &mut out.shape else { return None };
-            let d = [p[0] - x.apex[0], p[1] - x.apex[1]];
-            x.direction = (d[1].atan2(d[0]).to_degrees() * 10.0).round() / 10.0;
-            x.length = (dist(x.apex, p).max(if a.space == Space::Pitch { 1.0 } else { 10.0 }) * 10.0).round() / 10.0;
+            match &mut out.shape {
+                Shape::Cone(x) => {
+                    let d = [p[0] - x.apex[0], p[1] - x.apex[1]];
+                    x.direction = (d[1].atan2(d[0]).to_degrees() * 10.0).round() / 10.0;
+                    x.length = (dist(x.apex, p).max(if a.space == Space::Pitch { 1.0 } else { 10.0 }) * 10.0).round() / 10.0;
+                }
+                // Text on the grass turns to read towards the dot.
+                Shape::Label(x) => x.angle_deg = ((p[1] - x.target[1]).atan2(p[0] - x.target[0]).to_degrees() * 10.0).round() / 10.0,
+                _ => return None,
+            }
         }
         Handle::Spread => {
             let p = m.to_space(px, a.space)?;
@@ -621,6 +642,14 @@ pub fn move_handle(a: &Annotation, handle: Handle, px: Px, doc: &Document) -> Op
         }
     }
     Some(out)
+}
+
+/// Where the dot that turns text on the grass sits: along its reading direction, past the
+/// middle of the text.
+pub fn grass_turn_point(l: &football_notes_core::annotation::Label) -> Px {
+    let t = l.angle_deg.to_radians();
+    let r = l.grass_size * 2.0 + 1.0;
+    [l.target[0] + r * t.cos(), l.target[1] + r * t.sin()]
 }
 
 /// A label's gap when it points at no ring (the document default).

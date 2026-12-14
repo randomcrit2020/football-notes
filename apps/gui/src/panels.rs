@@ -198,6 +198,7 @@ pub fn describe_drawing(g: &Gui, a: &Annotation) -> String {
     };
     match &a.shape {
         Shape::Label(l) if l.text.trim().is_empty() => "Label (empty)".into(),
+        Shape::Label(l) if l.on_grass && metres => format!("“{}” on the grass", l.text.trim()),
         Shape::Label(l) => format!("“{}”", l.text.trim()),
         Shape::Arrow(x) if x.head.length <= 0.0 => {
             let kind = match x.line {
@@ -389,7 +390,7 @@ fn swatches(current: football_notes_core::style::Color, key: &str, apply: fn(&st
 }
 
 /// Keys of the number fields beside the sliders; each keeps its typing state in `Gui::numbers`.
-pub const NUMBER_FIELDS: &[&str] = &["width", "opacity", "lift", "head", "radius", "font-size", "trail-fade", "direction", "spread", "length", "cone-fade", "cone-step"];
+pub const NUMBER_FIELDS: &[&str] = &["width", "opacity", "lift", "head", "radius", "font-size", "trail-fade", "direction", "spread", "length", "cone-fade", "turn-step", "grass-size", "grass-angle"];
 
 /// How a slider and its number field show and set one value.
 pub struct Number {
@@ -446,31 +447,39 @@ pub fn number_row(g: &Gui, k: &Kit, n: Number) -> El {
     field(&format!("f-{key}"), n.name, row().gap(8.0).center_y().child(slider.grow(1.0).min_w(0.0)).child(number))
 }
 
-/// A vision cone's direction, spread, length and fade, with buttons to turn it.
-fn cone_controls(g: &Gui, x: &football_notes_core::annotation::Cone, pitch: bool, k: &Kit) -> Vec<El> {
+/// The angle a vision cone looks at or text on the grass reads along, and its field.
+fn angle_of(a: &Annotation) -> Option<(f64, &'static str)> {
+    match &a.shape {
+        Shape::Cone(c) => Some((c.direction, "direction")),
+        Shape::Label(l) if l.on_grass => Some((l.angle_deg, "angle_deg")),
+        _ => None,
+    }
+}
+
+/// ↺ / ↻ by a typed step, and Turn around, for the selected cone or text on the grass. Keys
+/// `{prefix}-left`, `{prefix}-right`, `{prefix}-back`.
+fn turn_row(g: &Gui, k: &Kit, pitch: bool, prefix: &str) -> El {
     // On the pitch angles go from +x towards the far touchline, anticlockwise as the main camera
     // sees it; on the screen y points down, so they go clockwise.
     let sign = if pitch { 1.0 } else { -1.0 };
-    // Turns by the step typed beside the buttons (`by` steps: +1 anticlockwise, -1 clockwise),
-    // or by `by` degrees when `whole` (Turn around).
+    // `by` steps (+1 anticlockwise, -1 clockwise), or `by` degrees when `whole` (Turn around).
     let turn = |by: f64, whole: bool| {
         move |g: &mut Gui| {
-            let step = if whole { by } else { by * sign * g.cone_step };
-            if let Some(Shape::Cone(c)) = g.selected_annotation().map(|a| &a.shape) {
-                let d = (c.direction + step).rem_euclid(360.0);
-                g.patch_selected(json!({"direction": round(d, 1)}), true);
+            let step = if whole { by } else { by * sign * g.turn_step };
+            if let Some((now, field)) = g.selected_annotation().and_then(angle_of) {
+                g.patch_selected(json!({field: round((now + step).rem_euclid(360.0), 1)}), true);
             }
         }
     };
-    let step = NumberField::new(&g.numbers["cone-step"])
+    let step = NumberField::new(&g.numbers["turn-step"])
         .label("Turn by")
         .range(0.1..=180.0)
         .step(1.0)
         .decimals(1)
         .allow_empty(false)
-        .controlled_value(Some(g.cone_step))
+        .controlled_value(Some(g.turn_step))
         .suffix(" °")
-        .on_edit(|g: &mut Gui| g.numbers.get_mut("cone-step").expect("the step field"))
+        .on_edit(|g: &mut Gui| g.numbers.get_mut("turn-step").expect("the step field"))
         .on_key(|_: &mut Gui, ev: &rune::KeyEvent, tx: &mut Tx| {
             if matches!(ev.key, rune::Key::Enter) {
                 tx.blur();
@@ -480,12 +489,26 @@ fn cone_controls(g: &Gui, x: &football_notes_core::annotation::Cone, pitch: bool
         })
         .on_commit(|g: &mut Gui, v: Option<f64>| {
             if let Some(v) = v {
-                g.cone_step = v;
+                g.turn_step = v;
             }
         })
         .build(k)
-        .key("cone-step-number")
+        .key("turn-step-number")
         .w(76.0);
+    row()
+        .key(format!("{prefix}-turn"))
+        .gap(6.0)
+        .center_y()
+        .child(Button::new("↺").on_press(turn(1.0, false)).help("Turn it anticlockwise by the degrees beside it").build(k).key(format!("{prefix}-left")))
+        .child(Button::new("↻").on_press(turn(-1.0, false)).help("Turn it clockwise by the degrees beside it").build(k).key(format!("{prefix}-right")))
+        .child(step)
+        .child(Button::new("Turn around").on_press(turn(180.0, true)).build(k).key(format!("{prefix}-back")))
+}
+
+/// A vision cone's direction, spread, length and fade, with buttons to turn it.
+fn cone_controls(g: &Gui, x: &football_notes_core::annotation::Cone, pitch: bool, k: &Kit) -> Vec<El> {
+    // On the pitch angles go from +x towards the far touchline, anticlockwise as the main camera
+    // sees it; on the screen y points down, so they go clockwise.
     vec![
         number_row(
             g,
@@ -501,14 +524,7 @@ fn cone_controls(g: &Gui, x: &football_notes_core::annotation::Cone, pitch: bool
                 set: |g, v, done| g.patch_selected(json!({"direction": round(v.rem_euclid(360.0), 1)}), done),
             },
         ),
-        row()
-            .key("cone-turn")
-            .gap(6.0)
-            .center_y()
-            .child(Button::new("↺").on_press(turn(1.0, false)).help("Turn it anticlockwise by the degrees beside it").build(k).key("cone-left"))
-            .child(Button::new("↻").on_press(turn(-1.0, false)).help("Turn it clockwise by the degrees beside it").build(k).key("cone-right"))
-            .child(step)
-            .child(Button::new("Turn around").on_press(turn(180.0, true)).build(k).key("cone-back")),
+        turn_row(g, k, pitch, "cone"),
         small(if pitch { "Rotation: type the angle (0° looks at the right-hand goal, 90° at the far touchline), or turn it by the step beside ↺ ↻, or drag the dot at its far end." } else { "Rotation: type the angle (0° looks right, 90° down), or turn it by the step beside ↺ ↻, or drag the dot at its far end." }).wrap().key("cone-hint"),
         number_row(
             g,
@@ -554,10 +570,18 @@ fn round(v: f64, decimals: i32) -> f64 {
 fn drawing_inspector(g: &Gui, a: &Annotation, k: &Kit) -> Vec<El> {
     let kind = a.shape.type_name();
     let pitch = a.space == Space::Pitch;
-    let title = if matches!(a.shape, Shape::Cone(_)) { "Vision cone".to_string() } else { capitalise(kind) };
+    let title = match &a.shape {
+        Shape::Cone(_) => "Vision cone".to_string(),
+        Shape::Label(l) if l.on_grass && pitch => "Text on the grass".to_string(),
+        _ => capitalise(kind),
+    };
     let mut out = vec![row().key("sel-head").gap(8.0).pb(12.0).center_y().child(text(title).font(rune::TextStyle::new(15.0, 600.0)).color(text_color()).grow(1.0)).child(small(a.id.clone()))];
     // Style.
-    let mut style = vec![field("f-color", "Colour", swatches(a.style.color, "color", |h| json!({"style": {"color": h}})))];
+    let grass = matches!(&a.shape, Shape::Label(l) if l.on_grass) && pitch;
+    let mut style = Vec::new();
+    if !grass {
+        style.push(field("f-color", "Colour", swatches(a.style.color, "color", |h| json!({"style": {"color": h}}))));
+    }
     let (lo, hi, step) = match (&a.shape, pitch) {
         (Shape::Arrow(_) | Shape::Trail(_), true) => (0.05, 1.0, 0.01),
         (_, true) => (0.04, 0.6, 0.01),
@@ -690,27 +714,64 @@ fn drawing_inspector(g: &Gui, a: &Annotation, k: &Kit) -> Vec<El> {
                     .key("f-text"),
             );
             shape.push(small("Press Enter to apply."));
-            shape.push(field(
-                "f-frame",
-                "Frame",
-                SegmentedControl::new(&["Underline", "Box"], Some(if x.frame == LabelFrame::Underline { 0 } else { 1 }))
-                    .on_pick(|g: &mut Gui, i: usize, _: &mut Tx| g.patch_selected(json!({"frame": (["underline", "box"][i])}), true))
-                    .build(k),
-            ));
-            shape.push(number_row(
-                g,
-                k,
-                Number {
-                    key: "font-size",
-                    name: "Size",
-                    value: a.style.font.size,
-                    slider: (12.0, 64.0, 1.0),
-                    limits: (4.0, 400.0),
-                    decimals: 1,
-                    unit: if pitch { " m" } else { " px" },
-                    set: |g, v, done| g.patch_selected(json!({"style": {"font": {"size": round(v, 1)}}}), done),
-                },
-            ));
+            if pitch {
+                shape.push(
+                    Checkbox::new(x.on_grass)
+                        .label("On the grass")
+                        .on_toggle(|g: &mut Gui| {
+                            let on = matches!(g.selected_annotation().map(|a| &a.shape), Some(Shape::Label(l)) if l.on_grass);
+                            g.patch_selected(json!({"on_grass": !on}), true);
+                        })
+                        .build(k)
+                        .key("f-grass"),
+                );
+            }
+            if x.on_grass && pitch {
+                shape.push(number_row(
+                    g,
+                    k,
+                    Number { key: "grass-size", name: "Size", value: x.grass_size, slider: (0.5, 8.0, 0.1), limits: (0.1, 40.0), decimals: 1, unit: " m", set: |g, v, done| g.patch_selected(json!({"grass_size": round(v, 2)}), done) },
+                ));
+                shape.push(number_row(
+                    g,
+                    k,
+                    Number {
+                        key: "grass-angle",
+                        name: "Rotation",
+                        value: round(x.angle_deg.rem_euclid(360.0), 1),
+                        slider: (0.0, 360.0, 5.0),
+                        limits: (-360.0, 720.0),
+                        decimals: 1,
+                        unit: " °",
+                        set: |g, v, done| g.patch_selected(json!({"angle_deg": round(v.rem_euclid(360.0), 1)}), done),
+                    },
+                ));
+                shape.push(turn_row(g, k, pitch, "grass"));
+                shape.push(small("0° reads towards the right-hand goal, 90° towards the far touchline. Or drag the dot beside it; drag the other dot to move it.").wrap().key("grass-hint"));
+            } else {
+
+                shape.push(field(
+                    "f-frame",
+                    "Frame",
+                    SegmentedControl::new(&["Underline", "Box"], Some(if x.frame == LabelFrame::Underline { 0 } else { 1 }))
+                        .on_pick(|g: &mut Gui, i: usize, _: &mut Tx| g.patch_selected(json!({"frame": (["underline", "box"][i])}), true))
+                        .build(k),
+                ));
+                shape.push(number_row(
+                    g,
+                    k,
+                    Number {
+                        key: "font-size",
+                        name: "Size",
+                        value: a.style.font.size,
+                        slider: (12.0, 64.0, 1.0),
+                        limits: (4.0, 400.0),
+                        decimals: 1,
+                        unit: if pitch { " m" } else { " px" },
+                        set: |g, v, done| g.patch_selected(json!({"style": {"font": {"size": round(v, 1)}}}), done),
+                    },
+                ));
+            }
             // One dropdown: the fonts in use and a few suggestions, or any other name typed in.
             let family = a.style.font.family.clone();
             let fonts = font_choices(g, &family);
@@ -985,7 +1046,7 @@ fn player_inspector(g: &Gui, d: &football_notes_core::players::Detection, k: &Ki
                     g.exec("label_player", json!({"id": id}), Some(Box::new(crate::state::select_new)));
                     return;
                 }
-                g.name_dialog = Some(crate::state::NameDialog { target: d.foot, player: Some(d.id.clone()), text: rune::TextEdit::new(""), edit: None });
+                g.name_dialog = Some(crate::state::NameDialog { target: d.foot, player: Some(d.id.clone()), text: rune::TextEdit::new(""), edit: None, grass: false });
             })
             .build(k)
             .key("quick-name"),
@@ -1135,6 +1196,7 @@ pub fn name_dialog(g: &Gui, k: &Kit) -> Option<El> {
         );
     }
     let title = match (&d.edit, &d.player) {
+        _ if d.grass => "Text on the grass".into(),
         (Some(_), _) => "Edit the label's text".into(),
         (None, Some(p)) => format!("Name player {p}"),
         (None, None) => "Label text".into(),
@@ -1150,10 +1212,10 @@ pub fn name_dialog(g: &Gui, k: &Kit) -> Option<El> {
         .child(label(title))
         .children((!choices.is_empty()).then(|| small("From the line-up:")))
         .children((!choices.is_empty()).then_some(lineup))
-        .child(small(if d.edit.is_some() { "Enter saves it." } else if choices.is_empty() { "For example (10) K. Mbappé. Enter places it." } else { "Or type the text. Enter places it." }))
+        .child(small(if d.grass { "Painted flat on the pitch, as PRESS or 1v1. Enter places it." } else if d.edit.is_some() { "Enter saves it." } else if choices.is_empty() { "For example (10) K. Mbappé. Enter places it." } else { "Or type the text. Enter places it." }))
         .child(
             TextInput::new(&d.text)
-                .placeholder("(10) K. Mbappé")
+                .placeholder(if d.grass { "PRESS" } else { "(10) K. Mbappé" })
                 .on_edit(|g: &mut Gui| &mut g.name_dialog.as_mut().expect("dialog open").text)
                 .on_submit(|g: &mut Gui, _: &mut Tx| {
                     let t = g.name_dialog.as_ref().map(|d| d.text.text.clone()).unwrap_or_default();

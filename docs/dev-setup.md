@@ -242,7 +242,7 @@ the HTTP API and MCP (`/mcp`) on the open project, so an agent can work in the w
 watch; its changes show up straight away. `--models` and `--device` work as in the CLI.
 
 - **Editor:** tools on the left (V select, R ring, E vision cone, P pass, A run, W dribble, N line, Z zone,
-  K link, D distance, T label, S spotlight, F freehand, C camera), inspector on the right. Drawings snap
+  K link, D distance, T label, G text on the grass, S spotlight, F freehand, C camera), inspector on the right. Drawings snap
   to a player's feet, are placed on the pitch when the camera is known, and can be dragged by
   their handles or moved whole. Click a player to change their team or give them a ring or a
   name. Ctrl+Z / Ctrl+Y (the arrows in the top bar), Delete, Ctrl+S, Ctrl+O, Ctrl+E export.
@@ -292,6 +292,12 @@ watch; its changes show up straight away. `--models` and `--device` work as in t
   looked at that moment), so it never follows a player. API: `"type":
   "cone"` (`Cone` in `crates/core/src/annotation.rs`, painted by `cone` in
   `crates/render/src/flatten.rs`).
+- **Text on the grass (G):** click the pitch and type: the text is painted flat on the grass in
+  perspective (a label with `on_grass`, under the players). The inspector's "On the grass"
+  switches any label between that and a screen label; on the grass it has Size (metres) and
+  Rotation (typed degrees, ↺ / ↻ by the typed step, Turn around), and the dot beside the text
+  turns it. Its colour is the Text colour. New grass text takes the last one's size, rotation and
+  style, apart from name labels. Needs the camera (a calibrated picture).
 - **Exact numbers:** every slider in the inspector has a number box beside it (Enter applies,
   ↑ / ↓ step it); typed values may go past the slider's ends.
 - **"?" (bottom right, F1 or ?):** every feature and shortcut in one list.

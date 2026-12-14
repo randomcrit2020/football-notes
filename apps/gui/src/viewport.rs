@@ -496,6 +496,14 @@ fn up(g: &mut Gui, p: edit::Px) {
             g.gesture = Some(Gesture::Draw { tool, points });
         }
         Gesture::Draw { tool, points } if click_selects(g, tool, &points, p) => {}
+        Gesture::Draw { tool: Tool::GrassText, .. } => {
+            g.preview.clear();
+            if g.doc.calibration.is_none() {
+                g.status = "Text on the grass needs the camera: calibrate the picture first (the Camera tool shows how it fits).".into();
+                return;
+            }
+            g.name_dialog = Some(NameDialog { target: p, player: None, text: rune::TextEdit::new(""), edit: None, grass: true });
+        }
         Gesture::Draw { tool: Tool::Label, .. } => {
             g.preview.clear();
             let m = edit::Mapping::new(&g.doc);
@@ -506,7 +514,7 @@ fn up(g: &mut Gui, p: edit::Px) {
                 g.exec("label_player", json!({"id": id}), Some(Box::new(select_new)));
                 return;
             }
-            g.name_dialog = Some(NameDialog { target: p, player: hit.map(|h| h.0), text: rune::TextEdit::new(""), edit: None });
+            g.name_dialog = Some(NameDialog { target: p, player: hit.map(|h| h.0), text: rune::TextEdit::new(""), edit: None, grass: false });
         }
         Gesture::Draw { tool, points } => match edit::build(tool, &points, &g.doc) {
             Some(args) => g.exec("add_annotation", args, Some(Box::new(select_new))),
@@ -650,7 +658,7 @@ pub fn place_label(g: &mut Gui, text: String) {
         g.patch_selected(json!({"text": text.trim()}), true);
         return;
     }
-    if let Some(mut args) = edit::build(Tool::Label, &[d.target], &g.doc) {
+    if let Some(mut args) = edit::build(if d.grass { Tool::GrassText } else { Tool::Label }, &[d.target], &g.doc) {
         args["annotation"]["text"] = json!(text.trim());
         g.exec("add_annotation", args, Some(Box::new(select_new)));
     }

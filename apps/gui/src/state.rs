@@ -216,6 +216,8 @@ pub struct NameDialog {
     pub text: TextEdit,
     /// Editing this label's text instead of placing a new one.
     pub edit: Option<String>,
+    /// Text painted on the grass (the Pitch text tool) rather than a name label.
+    pub grass: bool,
 }
 
 pub struct Video {
@@ -337,8 +339,8 @@ pub struct Gui {
     pub clipboard: Vec<football_notes_core::annotation::Annotation>,
     /// The look new drawings of each kind start with: the last one changed.
     pub remembered: crate::styles::Remembered,
-    /// How far the ↺ / ↻ buttons turn a vision cone, degrees.
-    pub cone_step: f64,
+    /// How far the ↺ / ↻ buttons turn a vision cone or text on the grass, degrees.
+    pub turn_step: f64,
     /// A style taken with Copy style.
     pub copied_style: Option<crate::styles::Copied>,
     /// The number fields beside the inspector's sliders, by key.
@@ -423,7 +425,7 @@ impl Gui {
             clipboard: Vec::new(),
             remembered: Default::default(),
             copied_style: None,
-            cone_step: 15.0,
+            turn_step: 15.0,
             numbers: crate::panels::NUMBER_FIELDS.iter().map(|k| (*k, rune_kit::NumberFieldState::new(None))).collect(),
             help_open: false,
             roster_open: None,
